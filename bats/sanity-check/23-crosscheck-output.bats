@@ -743,31 +743,38 @@ check_escaped_crosscheck_details() {
     done
 }
 
-@test "crosscheck reschedule preserves test thread snapshots with all modes" {
+@test "crosscheck reschedule preserves test thread snapshots in C++ and mixed C/C++" {
     ((MAX_PROC >= 2)) || skip "Need at least 2 logical processors to run this test"
-    local mode thread message text cpu
-    for mode in none queue random barrier; do
-        declare -A yamldump
-        vote_run 2 --no-slicing --reschedule="$mode" --timeout=10s \
-            -O selftest_crosscheck_votes.cpu_case=15
-        if [[ "$status" -eq 0 && "$output" = *"Cannot pin cross-check fixture"* ]]; then
-            skip "Cannot pin cross-check fixture to the required CPUs"
+    local mode c_worker thread message text cpu
+    local -a modes
+    for c_worker in -1 0; do
+        modes=(barrier)
+        if [[ "$c_worker" = -1 ]]; then
+            modes=(none queue random barrier)
         fi
-        [[ "$status" -eq 0 ]]
-        test_yaml_regexp /tests/0/result pass
-        test_crosscheck_message 0 'I> reschedule retained 2 test thread snapshots and completion devices'
-        [[ "$output" != *"one test thread submitted; no deferred comparison"* ]]
-        crosscheck_no_mismatch
-        for thread in 0 1; do
-            cpu=
-            for ((message=0; message<${yamldump[/tests/0/threads/$((thread + 1))/messages@len]:-0}; ++message)); do
-                text=${yamldump[/tests/0/threads/$((thread + 1))/messages/$message/text]:-}
-                if [[ "$text" = "I> reschedule test thread $thread finished on CPU "* ]]; then
-                    cpu=${text##* }
-                fi
+        for mode in "${modes[@]}"; do
+            declare -A yamldump
+            vote_run 2 --no-slicing --reschedule="$mode" --timeout=10s \
+                -O selftest_crosscheck_votes.cpu_case=15 -O selftest_crosscheck_votes.c_worker="$c_worker"
+            if [[ "$status" -eq 0 && "$output" = *"Cannot pin cross-check fixture"* ]]; then
+                skip "Cannot pin cross-check fixture to the required CPUs"
+            fi
+            [[ "$status" -eq 0 ]]
+            test_yaml_regexp /tests/0/result pass
+            test_crosscheck_message 0 'I> reschedule retained 2 test thread snapshots and completion devices'
+            [[ "$output" != *"one test thread submitted; no deferred comparison"* ]]
+            crosscheck_no_mismatch
+            for thread in 0 1; do
+                cpu=
+                for ((message=0; message<${yamldump[/tests/0/threads/$((thread + 1))/messages@len]:-0}; ++message)); do
+                    text=${yamldump[/tests/0/threads/$((thread + 1))/messages/$message/text]:-}
+                    if [[ "$text" = "I> reschedule test thread $thread finished on CPU "* ]]; then
+                        cpu=${text##* }
+                    fi
+                done
+                [[ -n "$cpu" ]]
+                test_crosscheck_message 0 "I> reschedule test thread $thread completion CPU $cpu"
             done
-            [[ -n "$cpu" ]]
-            test_crosscheck_message 0 "I> reschedule test thread $thread completion CPU $cpu"
         done
     done
 }
@@ -853,6 +860,42 @@ check_escaped_crosscheck_details() {
             ((mismatches > 0))
         fi
     done
+}
+
+@test "crosscheck C later submission mismatch stops the submitting worker" {
+    declare -A yamldump
+    sandstone_selftest -vvv -n1 -e selftest_crosscheck_output_c_bad_later
+    [[ "$status" -eq 1 ]]
+    test_yaml_regexp /exit fail
+    test_yaml_regexp /tests/0/result fail
+    test_yaml_regexp /tests/0/threads/1/state failed
+    vote_expect_mask 0
+    local crosscheck_mismatch
+    find_crosscheck_mismatch 1 output_words 0
+    test_yaml_expr "$crosscheck_mismatch/details/first_description" = 'CPU words computed in C init'
+    test_yaml_expr "$crosscheck_mismatch/details/comparison_description" = 'later submission vs first submission'
+    test_crosscheck_message 1 'I> output post-submit sentinel' 0
+    vote_no_deferred
+}
+
+@test "crosscheck C bool byte conflict aborts immediately and cannot be waived" {
+    declare -A yamldump
+    selftest_abort_common selftest_crosscheck_output_c_conflict -n1 --ignore-os-errors
+    test_crosscheck_message 1 'E> Cross-check invalid execution: output element type mismatch'
+    test_crosscheck_message 1 'I> output post-submit sentinel' 0
+    test_crosscheck_message 0 'I> output test cleanup retained storage' 0
+    test_crosscheck_message 1 'I> output failure callback fired for worker 0' 0
+    crosscheck_no_mismatch
+}
+
+@test "crosscheck C later submission count mismatch aborts immediately and cannot be waived" {
+    declare -A yamldump
+    selftest_abort_common selftest_crosscheck_output_c_later_count -n1 --ignore-os-errors
+    test_crosscheck_message 1 'E> Cross-check invalid execution: later output submission count mismatch'
+    test_crosscheck_message 1 'I> output post-submit sentinel' 0
+    test_crosscheck_message 0 'I> output test cleanup retained storage' 0
+    test_crosscheck_message 1 'I> output failure callback fired for worker 0' 0
+    crosscheck_no_mismatch
 }
 
 @test "crosscheck API misuse aborts and cannot be waived" {
@@ -1255,4 +1298,49 @@ check_escaped_crosscheck_details() {
         [[ "$status" -eq 1 ]]
         [[ "$output" != *"failure mask includes inconclusive attribution"* ]]
     done
+}
+
+@test "crosscheck C first submission and C++ peer tie retain no-majority attribution" {
+    ((MAX_PROC >= 2)) || skip "Requires two workers"
+    declare -A yamldump
+    local crosscheck_mismatch
+    vote_run 2 --no-slicing -O selftest_crosscheck_votes.c_worker=0 \
+        -O selftest_crosscheck_votes.values=4
+    vote_failure 0 1
+    test_yaml_expr /tests/0/fail/crosscheck-no-majority = True
+    find_crosscheck_mismatch 1 vote_a 0
+    test_yaml_expr "$crosscheck_mismatch/details/first_description" = 'worker computation in C'
+    test_yaml_expr "$crosscheck_mismatch/details/comparison_description" = 'no strict majority; conflicting peer'
+}
+
+@test "crosscheck C and C++ singleton snapshots retain diagnostics and reset between no-fork attempts" {
+    declare -A yamldump
+    sandstone_selftest -vvv -fno -n1 --max-messages=100 \
+        -e selftest_crosscheck_output_c_pass -e selftest_crosscheck_output_c_init_pass \
+        -e selftest_crosscheck_output_c_pass -e selftest_crosscheck_output_c_init_pass
+    [[ "$status" -eq 0 ]]
+    test_yaml_numeric /tests@len 'value == 4'
+    local attempt name
+    for attempt in 0 1 2 3; do
+        test_yaml_regexp "/tests/$attempt/result" pass
+        test_crosscheck_message 0 "I> output init generation $((attempt + 1))" 1 "$attempt"
+        test_crosscheck_message 0 'I> output callback cleanup released captures' 1 "$attempt"
+        for name in output_words output_flags output_empty; do
+            test_crosscheck_message 0 "I> Cross-check output '$name': one test thread submitted; no deferred comparison" 1 "$attempt"
+        done
+    done
+    crosscheck_no_mismatch
+    [[ "$output" != *"captures survived"* ]]
+}
+
+@test "crosscheck C and C++ count incompatibility aborts after cleanup without data attribution" {
+    ((MAX_PROC >= 2)) || skip "Requires two workers"
+    declare -A yamldump
+    selftest_abort_common selftest_crosscheck_votes -n2 --max-messages=100 --no-slicing --ignore-os-errors \
+        -O selftest_crosscheck_votes.c_worker=0 -O selftest_crosscheck_votes.shape=2
+    test_yaml_absent /tests/0/fail/crosscheck-no-majority
+    crosscheck_no_mismatch
+    test_crosscheck_message 1 "E> Cross-check output 'vote_a': element type or count mismatch"
+    test_crosscheck_message 0 'I> vote cleanup retained snapshots'
+    test_crosscheck_message 0 'E> Cross-check invalid execution: deferred verification did not complete'
 }
