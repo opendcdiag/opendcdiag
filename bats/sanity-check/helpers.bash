@@ -77,6 +77,45 @@ test_yaml_regexp() {
     return 1
 }
 
+selftest_crash_common() {
+    if $is_asan; then
+        skip "Crashing tests skipped with ASAN"
+    fi
+    if ! declare -p yamldump >/dev/null 2>/dev/null; then
+        declare -A yamldump
+    fi
+
+    local test=$1 code=$2 reason
+    if $is_windows; then
+        code=$3
+        reason=$4
+    elif [[ "$code" != "" ]]; then
+        # transform symbolic name to code
+        reason=`python3 -c "from signal import *; print(strsignal($code)); exit($code)"` || code=$?
+    fi
+    if [[ "$code" == "" ]]; then
+        skip "Test skipped on this platform"
+    fi
+
+    sandstone_selftest --on-crash=kill -vvv -e "$test" "${@:5}"
+    [[ "$status" -eq 1 ]]
+    test_yaml_regexp "/exit" fail
+    test_yaml_regexp "/tests/0/result" "crash"
+    test_yaml_regexp "/tests/0/result-details/crashed" True
+    test_yaml_regexp "/tests/0/result-details/core-dump" '(True|False)'
+    test_yaml_numeric "/tests/0/result-details/code" 'value > 0 && value == '$code
+    test_yaml_regexp "/tests/0/result-details/reason" "$reason"
+}
+
+selftest_abort_common() {
+    local test=$1
+    shift
+    # 0xC0000602 is STATUS_FAIL_FAST_EXCEPTION; 0xC0000409 is STATUS_STACK_BUFFER_OVERRUN
+    # (also used for fail-fast termination without a buffer overrun).
+    selftest_crash_common "$test" SIGABRT '0xC0000602 || value == 0xC0000409' \
+                          "Aborted|Program self-triggered abnormal termination" "$@"
+}
+
 check_gdb_usable() {
     if [[ "$SANDSTONE" != "$SANDSTONE_BIN" ]] &&
        [[ "$SANDSTONE" != "$SANDSTONE_BIN "* ]]; then
