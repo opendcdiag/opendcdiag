@@ -24,6 +24,7 @@ unittests_sources += files(
     'unit-tests/topology_tests.cpp',
     'build_topology.cpp',
     'idxd_device.cpp',
+    'idxd_utils.cpp',
 )
 
 unittests_deps += [
