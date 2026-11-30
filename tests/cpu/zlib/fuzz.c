@@ -65,8 +65,10 @@ static size_t zfuzz_zcomp(int level,
 
         do {
                 ret = deflate(&strm, Z_FINISH);
-                if (ret == Z_STREAM_ERROR)
+                if (ret != Z_OK && ret != Z_STREAM_END) {
+                        deflateEnd(&strm);
                         return 0;
+                }
         } while (ret != Z_STREAM_END);
 
         *crc = strm.adler;
@@ -98,10 +100,9 @@ static size_t zfuzz_decomp(const uint8_t *const compbuf, const size_t compsz,
 
         do {
                 ret = inflate(&strm, Z_FINISH);
-                if (ret == Z_NEED_DICT || ret == Z_DATA_ERROR ||
-                    ret == Z_MEM_ERROR || ret == Z_STREAM_ERROR) {
-                      inflateEnd(&strm);
-                    return 0;
+                if (ret != Z_OK && ret != Z_STREAM_END) {
+                        inflateEnd(&strm);
+                        return 0;
                 }
         } while (ret != Z_STREAM_END);
 
