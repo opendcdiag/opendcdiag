@@ -39,7 +39,7 @@ struct sha_elem
 struct sha_test
 {
     uint8_t *arena;
-    uint8_t arena_size;
+    size_t arena_size;
     sha_elem golden_elements[SHA_GOLDEN_ELEMS];
 };
 
@@ -56,6 +56,7 @@ static void ssl_sha256(sha_elem *target)
     s_EVP_DigestInit_ex(mdctx, md, NULL);
     s_EVP_DigestUpdate(mdctx, &target->plain_text[0], PLAINTEXT_SIZE);
     s_EVP_DigestFinal_ex(mdctx, &target->sha256sum[0], &md_len);
+    s_EVP_MD_CTX_free(mdctx);
 }
 
 static void ssl_sha384(sha_elem *target)
@@ -71,6 +72,7 @@ static void ssl_sha384(sha_elem *target)
     s_EVP_DigestInit_ex(mdctx, md, NULL);
     s_EVP_DigestUpdate(mdctx, &target->plain_text[0], PLAINTEXT_SIZE);
     s_EVP_DigestFinal_ex(mdctx, &target->sha384sum[0], &md_len);
+    s_EVP_MD_CTX_free(mdctx);
 }
 
 static void ssl_sha512(sha_elem *target)
@@ -86,6 +88,7 @@ static void ssl_sha512(sha_elem *target)
     s_EVP_DigestInit_ex(mdctx, md, NULL);
     s_EVP_DigestUpdate(mdctx, &target->plain_text[0], PLAINTEXT_SIZE);
     s_EVP_DigestFinal_ex(mdctx, &target->sha512sum[0], &md_len);
+    s_EVP_MD_CTX_free(mdctx);
 }
 
 #pragma GCC diagnostic ignored "-Waddress" // for builds we've linked to OpenSSL
@@ -151,6 +154,14 @@ static int ssl_sha_run(struct test* test, int cpu)
         memcmp_or_fail(&our_elem->sha512sum[0], &golden_elem->sha512sum[0], SHA512_DIGEST_LENGTH,
                 "sha512sum values does not match.");
     }
+    munmap(our_arena, our_arena_size);
+    return EXIT_SUCCESS;
+}
+
+static int ssl_sha_cleanup(struct test *test)
+{
+    sha_test *sha_test_ptr = (sha_test *) test->data;
+    munmap(sha_test_ptr->arena, sha_test_ptr->arena_size);
     return EXIT_SUCCESS;
 }
 
@@ -167,10 +178,16 @@ static int ssl_sha_run(struct test *test, int cpu)
     __builtin_unreachable();
 }
 
+static int ssl_sha_cleanup(struct test *test)
+{
+    return EXIT_SUCCESS;
+}
+
 #endif
 
 DECLARE_TEST(openssl_sha, "Test calculating different sha checksums")
     .test_init = ssl_sha_init,
     .test_run = ssl_sha_run,
+    .test_cleanup = ssl_sha_cleanup,
     .quality_level = TEST_QUALITY_PROD,
 END_DECLARE_TEST
