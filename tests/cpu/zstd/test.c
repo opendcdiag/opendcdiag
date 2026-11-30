@@ -19,6 +19,8 @@
 #include <string.h>
 #include <unistd.h>
 #include <stdint.h>
+#include <inttypes.h>
+#include <limits.h>
 
 #include <sandstone.h>
 
@@ -62,6 +64,8 @@ static void zstd_check(size_t bufsz, uint8_t * buf, int level)
     size_t compsz, bnd, backsz;
 
     bnd = ZSTD_compressBound(bufsz);
+    if (ZSTD_isError(bnd))
+        zstd_report_fail("ZSTD_compressBound", bnd);
 
     comp_buf = malloc(bnd);
     back_buf = malloc(bufsz);
@@ -75,7 +79,8 @@ static void zstd_check(size_t bufsz, uint8_t * buf, int level)
         zstd_report_fail("ZSTD_decompress", backsz);
     }
 
-    memcmp_or_fail(&backsz, &bufsz, 1, "decompressed data length");
+    if (backsz != bufsz)
+        report_fail_msg("Decompressed length mismatch: got %zu, expected %zu", backsz, bufsz);
     memcmp_or_fail(back_buf, buf, bufsz, "decompressed data");
 
     free(back_buf);
@@ -85,7 +90,7 @@ static void zstd_check(size_t bufsz, uint8_t * buf, int level)
 static int zstd_init_common(struct test *test, int level)
 {
     static_assert(BUF_MAX == (unsigned)BUF_MAX, "Size doesn't fit!");
-    unsigned max = BUF_MAX;
+    uint64_t max = BUF_MAX;
 
     /*
      * for legacy reasons, default level runs at max size. All other levels we reduce
@@ -101,6 +106,10 @@ static int zstd_init_common(struct test *test, int level)
     if (level == ZSTD_CLEVEL_DEFAULT)
         level = get_testspecific_knob_value_int(test, "level", level);
     max = get_testspecific_knob_value_uint(test, "maxbuffersize", max);
+    if (max == 0 || max > UINT_MAX - 4096u) {
+        log_skip(TestResourceIssueSkipCategory, "Invalid maxbuffersize: %" PRIu64, max);
+        return EXIT_SKIP;
+    }
 
     struct zstd_parameters p = { .compression = level, .maxbuffersize = max };
     static_assert(sizeof(p) == sizeof(test->data),
@@ -143,9 +152,15 @@ static int zstd19_init(struct test *test)
 static int zstd_aaa_init(struct test *test)
 {
     static_assert(BUF_MAX_AAA == (unsigned)BUF_MAX_AAA, "Size doesn't fit!");
+    int level = get_testspecific_knob_value_int(test, "level", 19);
+    uint64_t max = get_testspecific_knob_value_uint(test, "maxbuffersize", BUF_MAX_AAA);
+    if (max == 0 || max > UINT_MAX) {
+        log_skip(TestResourceIssueSkipCategory, "Invalid maxbuffersize: %" PRIu64, max);
+        return EXIT_SKIP;
+    }
     struct zstd_parameters p = {
-        .compression = get_testspecific_knob_value_int(test, "level", 19),
-        .maxbuffersize = get_testspecific_knob_value_uint(test, "maxbuffersize", BUF_MAX_AAA)
+        .compression = level,
+        .maxbuffersize = max
     };
     memcpy(&test->data, &p, sizeof(p));
     return EXIT_SUCCESS;
