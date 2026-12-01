@@ -123,9 +123,14 @@ void try_read_dsacap(const wq_info_t* info, Topology::Device& device)
     }
 
     auto& dsacap = device.dsacap.emplace();
-    dsacap[0] = *reinterpret_cast<uint64_t*>(static_cast<uint8_t*>(bar0) + 0x180);
-    dsacap[1] = *reinterpret_cast<uint64_t*>(static_cast<uint8_t*>(bar0) + 0x188);
-    dsacap[2] = *reinterpret_cast<uint64_t*>(static_cast<uint8_t*>(bar0) + 0x190);
+    // we're reading device registers here - Linux driver reads them as ioread64().
+    // to force one 64-bit load (memcpy cannot guarantee that), read into 64-bit local variable first
+    const uint64_t raw0 = *reinterpret_cast<const volatile uint64_t*>(static_cast<const volatile uint8_t*>(bar0) + 0x180);
+    const uint64_t raw1 = *reinterpret_cast<const volatile uint64_t*>(static_cast<const volatile uint8_t*>(bar0) + 0x188);
+    const uint64_t raw2 = *reinterpret_cast<const volatile uint64_t*>(static_cast<const volatile uint8_t*>(bar0) + 0x190);
+    memcpy(&dsacap.dsacap0, &raw0, sizeof(dsacap.dsacap0));
+    memcpy(&dsacap.dsacap1, &raw1, sizeof(dsacap.dsacap1));
+    memcpy(&dsacap.dsacap2, &raw2, sizeof(dsacap.dsacap2));
 
     munmap(bar0, 4096);
 }

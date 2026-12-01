@@ -7,11 +7,11 @@
 #define INC_IDXD_DEVICE_H
 
 #include "idxd_features.h"
+#include "dsacap.h"
 
 #include <accel-config/libaccel_config.h>
 
 #include <stdint.h>
-
 
 struct bdf_t
 {
@@ -76,6 +76,7 @@ bool idxd_wq_block_on_fault(const struct wq_info_t* info);
 bool idxd_wq_has_opcode(const struct wq_info_t* info, unsigned opcode);
 bool idxd_wq_is_shared(const struct wq_info_t* info);
 bool idxd_wq_is_targetable(const struct wq_info_t* info);
+const dsa_capabilities_t* idxd_wq_dsacap(const struct wq_info_t* info);
 #ifdef __cplusplus
 }
 #endif
