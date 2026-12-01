@@ -370,6 +370,12 @@ extern "C" bool idxd_wq_is_targetable(const wq_info_t* info)
     return topology_wq(info).targetable;
 }
 
+extern "C" const dsa_capabilities_t* idxd_wq_dsacap(const struct wq_info_t* info)
+{
+    const auto& dsacap = topology_wq(info).this_device->dsacap;
+    return dsacap ? &dsacap.value() : nullptr;
+}
+
 // We require only waitpkg and enqcmd system-wide.
 static bool cpu_supports_idxd()
 {
