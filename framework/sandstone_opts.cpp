@@ -877,9 +877,9 @@ struct ProgramOptionsParser {
             case 'T': {
                 auto endtime = std::get<const char*>(opts_map.at('T'));
                 if (strcmp(endtime, "forever") == 0) {
-                    app_cfg->endtime = MonotonicTimePoint::max();
+                    opts.shmem_cfg.run_endtime = MonotonicTimePoint::max();
                 } else {
-                    app_cfg->endtime = app_cfg->starttime + string_to_millisecs(endtime);
+                    opts.shmem_cfg.run_endtime = app_cfg->starttime + string_to_millisecs(endtime);
                 }
                 opts.test_set_config.cycle_through = true; /* Time controls when the execution stops as
                                                             opposed to the number of tests. */
@@ -889,30 +889,30 @@ struct ProgramOptionsParser {
                 opts.test_set_config.randomize = true;
                 opts.test_set_config.cycle_through = true;
                 opts.shmem_cfg.use_strict_runtime = true;
-                app_cfg->endtime = app_cfg->starttime + 1s;
+                opts.shmem_cfg.run_endtime = app_cfg->starttime + 1s;
                 break;
             case thirty_sec_option:
                 opts.test_set_config.randomize = true;
                 opts.test_set_config.cycle_through = true;
                 opts.shmem_cfg.use_strict_runtime = true;
-                app_cfg->endtime = app_cfg->starttime + 30s;
+                opts.shmem_cfg.run_endtime = app_cfg->starttime + 30s;
                 break;
             case two_min_option:
                 opts.test_set_config.randomize = true;
                 opts.test_set_config.cycle_through = true;
                 opts.shmem_cfg.use_strict_runtime = true;
-                app_cfg->endtime = app_cfg->starttime + 2min;
+                opts.shmem_cfg.run_endtime = app_cfg->starttime + 2min;
                 break;
             case five_min_option:
                 opts.test_set_config.randomize = true;
                 opts.test_set_config.cycle_through = true;
                 opts.shmem_cfg.use_strict_runtime = true;
-                app_cfg->endtime = app_cfg->starttime + 5min;
+                opts.shmem_cfg.run_endtime = app_cfg->starttime + 5min;
                 break;
             case service_option:
                 // keep in sync with RestrictedCommandLine below
                 opts.fatal_errors = true;
-                app_cfg->endtime = MonotonicTimePoint::max();
+                opts.shmem_cfg.run_endtime = MonotonicTimePoint::max();
                 app_cfg->service_background_scan = true;
                 break;
             }
@@ -1326,7 +1326,7 @@ struct ProgramOptionsParser {
                 abort();
             case 's':
                 // keep in sync above
-                app_cfg->endtime = MonotonicTimePoint::max();
+                opts.shmem_cfg.run_endtime = MonotonicTimePoint::max();
                 app_cfg->service_background_scan = true;
                 break;
             case version_option:

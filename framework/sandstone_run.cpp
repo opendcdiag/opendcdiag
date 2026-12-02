@@ -531,7 +531,7 @@ bool wallclock_deadline_has_expired(MonotonicTimePoint deadline)
 
     if (now > deadline)
         return true;
-    if (sApp->shmem->cfg.use_strict_runtime && now > sApp->endtime)
+    if (sApp->shmem->cfg.use_strict_runtime && now > sApp->shmem->cfg.run_endtime)
         return true;
     return false;
 }
