@@ -688,7 +688,8 @@ void logging_flush(void);
 void logging_init(const struct test *test);
 void logging_init_child_preexec();
 void logging_finish();
-TestResult logging_print_results(std::span<const ChildExitStatus> status, const struct test *test);
+TestResult logging_print_results(std::span<const ChildExitStatus> status, const struct test *test,
+                                 int worker_slices);
 int log_skip_or_print(SkipCategory cat, const char *fmt, ...) ATTRIBUTE_PRINTF(2, 3);
 
 /* random.cpp */
