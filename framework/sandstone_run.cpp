@@ -1520,7 +1520,7 @@ static SlicePlans::Type slice_plan_type_for_test(const struct test *test)
     return SlicePlans::Heuristic;
 }
 
-static int slice_plan_count(const struct test *test)
+int slice_plan_count(const struct test *test)
 {
     if (test->flags & test_in_parent)
         return 1;

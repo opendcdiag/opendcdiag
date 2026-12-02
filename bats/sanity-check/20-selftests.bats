@@ -1631,6 +1631,7 @@ function selftest_logerror_init_common() {
     i=$((0 + yamldump[/tests/0/threads@len]))
     [[ "$i" -eq 1 ]]
     test_yaml_regexp "/tests/0/test" "$testname"
+    test_yaml_regexp "/tests/0/fail/$FAILMASK_SIGNATURE" None
     test_yaml_regexp "/tests/0/threads/0/thread" 'main'
     test_yaml_regexp "/tests/0/threads/0/messages/0/level" error
     test_yaml_regexp "/tests/0/threads/0/messages/0/text" 'E> Error logged in init.*'
