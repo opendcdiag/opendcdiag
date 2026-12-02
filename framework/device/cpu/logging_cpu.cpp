@@ -480,7 +480,7 @@ void AbstractLogger::print_thread_header_for_device(int fd, PerThreadData::Test 
     }
 }
 
-void AbstractLogger::print_fixed_for_device()
+void AbstractLogger::print_fixed_for_device(int worker_slices)
 {
     double freqs = 0.0;
     int cpus_measured = 0;
@@ -489,8 +489,10 @@ void AbstractLogger::print_fixed_for_device()
             freqs += data->effective_freq_mhz;
             ++cpus_measured;
         }
-    });
+    }, worker_slices);
 
+    if (cpus_measured == 0)
+        return;
     const double freq_avg = freqs / cpus_measured;
     if (std::isfinite(freq_avg) && freq_avg != 0.0)
         logging_printf(LOG_LEVEL_VERBOSE(1), "  avg-freq-mhz: %.1f\n", freq_avg);

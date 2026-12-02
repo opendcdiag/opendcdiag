@@ -129,7 +129,7 @@ public:
     // device-specific interfaces
     static std::string thread_id_header_for_device(int device, LogLevelVerbosity verbosity);
     static void print_thread_header_for_device(int fd, PerThreadData::Test *thr);
-    static void print_fixed_for_device();
+    static void print_fixed_for_device(int worker_slices);
     static void device_print_extra_info();
 
 #ifdef SANDSTONE_DEVICE_CPU
@@ -166,7 +166,7 @@ public:
     static const char *quality_string(const struct test *test);
 
     // non-virtual override
-    void print();
+    void print(int worker_slices);
     static void print_header(std::string_view cmdline, Duration test_duration, Duration test_timeout);
 
     enum TestHeaderTime { AtStart, OnFirstFail };
@@ -181,7 +181,7 @@ private:
     bool stdout_printed_messages_header = false;
 
     inline void maybe_print_messages_header(int fd);
-    void print_fixed();
+    void print_fixed(int worker_slices);
     void print_thread_messages();
     void print_thread_header(int fd, PerThreadData::Common *data, int thread, int device, LogLevelVerbosity verbosity);
     inline bool want_slice_resource_usage(int slice);
@@ -199,7 +199,7 @@ inline std::string AbstractLogger::thread_id_header_for_device(int device, LogLe
 { __builtin_unreachable(); return {}; }
 inline void AbstractLogger::print_thread_header_for_device(int fd, PerThreadData::Test *thr)
 { __builtin_unreachable(); }
-inline void AbstractLogger::print_fixed_for_device()
+inline void AbstractLogger::print_fixed_for_device(int)
 { __builtin_unreachable(); }
 inline void AbstractLogger::device_print_extra_info()
 { __builtin_unreachable(); }
