@@ -212,16 +212,16 @@ VerificationResult verify_outputs()
     const auto &state = sApp->crosscheck_state;
     assert(sApp->test_phase == SandstoneApplication::TestPhase::Framework);
     bool preexisting_failure = sApp->main_thread_data()->has_failed();
-    bool any_successful_worker = false;
+    int successful_workers = 0;
     for (int worker = 0; worker < sApp->thread_count; ++worker) {
         auto *thread = sApp->test_thread_data(worker);
         preexisting_failure |= thread->has_failed();
         if (thread->thread_state.load(std::memory_order_relaxed) == thread_succeeded)
-            any_successful_worker = true;
+            ++successful_workers;
     }
     if (preexisting_failure)
         return VerificationResult::Failed;
-    if (!any_successful_worker)
+    if (successful_workers == 0)
         return VerificationResult::Complete;
     // Classification of every name precedes reporting, which changes worker outcomes.
     const auto conclusions = state.classify_outputs();
@@ -305,6 +305,23 @@ VerificationResult verify_outputs()
         return VerificationResult::Failed;
     if (has_incompatible_outputs)
         return VerificationResult::Invalid;
+    if (sApp->generating && successful_workers == sApp->thread_count && !conclusions.empty()) {
+        for (const auto &result : conclusions) {
+            if (result.groups.front().size() != size_t(sApp->thread_count)) {
+                log_error("Cross-check output '%s': incomplete test-thread submissions for reference generation",
+                          result.name.data());
+                return VerificationResult::Failed;
+            }
+        }
+        if (!state.inputs.empty()) {
+            if (!hash_captured_map(state.thread_outputs[0].snapshots,
+                                   sApp->generation_result->output.data())) {
+                log_error("Generation SHA-256 digest error");
+                return VerificationResult::Failed;
+            }
+            sApp->generation_result->ready = true;
+        }
+    }
     return sApp->shmem->cfg.has_replay_output ? verify_replay_outputs() : VerificationResult::Complete;
 }
 

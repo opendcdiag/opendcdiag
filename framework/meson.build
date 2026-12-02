@@ -219,6 +219,7 @@ framework_files += files(
     'sandstone_data.cpp',
     'sandstone_opts.cpp',
     'sandstone_run.cpp',
+    'sandstone_generation.cpp',
     'sandstone_test_groups.cpp',
     'sandstone_tests.cpp',
     'sandstone_thread.cpp',
