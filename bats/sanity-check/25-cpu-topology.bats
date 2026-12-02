@@ -329,6 +329,63 @@ selftest_fail_socket1_common() {
     selftest_fail_socket1_common --max-cores-per-slice=2
 }
 
+current_slices_mock_topology() {
+    $is_debug || skip "Test only works with Debug builds to mock the topology"
+    (( MAX_PROC >= 4 )) || skip "Need at least 4 logical processors to run this test"
+    export SANDSTONE_MOCK_TOPOLOGY=${1:-'p0c0 p0c1 p1c0 p1c1'}
+}
+
+@test "frequency average uses current slices" {
+    current_slices_mock_topology
+    declare -A yamldump
+    sandstone_selftest -n4 --max-cores-per-slice=2 \
+        -e selftest_pass -e selftest_fullsystem_frequency
+    [[ $status -eq 0 ]]
+    test_yaml_expr /tests/1/test = selftest_fullsystem_frequency
+    test_yaml_numeric /tests/1/avg-freq-mhz 'value == 2000'
+}
+
+@test "retry analysis uses current slices" {
+    current_slices_mock_topology
+    declare -A yamldump
+    sandstone_selftest -n4 --max-cores-per-slice=1 --thread-ratio=-1 \
+        --retest-on-failure=1 --total-retest-on-failure=2 \
+        -e selftest_fail_socket1 -e selftest_fail_isolate_socket0
+    [[ $status -eq 1 ]]
+    test_yaml_numeric /tests@len 'value == 4'
+    test_yaml_expr /tests/2/test = selftest_fail_isolate_socket0
+    test_yaml_expr /tests/3/test = selftest_fail_isolate_socket0
+    test_yaml_expr /tests/3/state/retry = True
+    grep -Eq '^ *# - Failures localised to package 0$' "$outputfile"
+}
+
+@test "retry analysis reports equal failures when only scheduled test threads fail" {
+    current_slices_mock_topology
+    declare -A yamldump
+    # Isolate-socket mode schedules one test thread per socket, leaving two slice slots unused.
+    sandstone_selftest -n4 --max-cores-per-slice=1 --thread-ratio=-1 \
+        --retest-on-failure=1 --total-retest-on-failure=1 -e selftest_fail_isolate_socket
+    [[ $status -eq 1 ]]
+    test_yaml_numeric /cpu-info@len 'value == 4'
+    test_yaml_numeric /tests@len 'value == 2'
+    test_yaml_numeric /tests/0/threads@len 'value == 2'
+    test_yaml_expr /tests/1/state/retry = True
+    grep -Eq '^ *# All threads failed equally\. This is highly unlikely \(SW bug\?\)$' "$outputfile"
+}
+
+@test "retry analysis attributes a failure from the only scheduled test thread" {
+    current_slices_mock_topology 'p0c0 p0c1 p0c2 p0c3'
+    declare -A yamldump
+    # The heuristic plan has four slices, but the isolate-socket plan has one.
+    sandstone_selftest -n4 --max-cores-per-slice=1 --thread-ratio=-3 \
+        --retest-on-failure=1 --total-retest-on-failure=1 -e selftest_fail_isolate_socket0
+    [[ $status -eq 1 ]]
+    test_yaml_numeric /cpu-info@len 'value == 4'
+    test_yaml_numeric /tests/0/threads@len 'value == 1'
+    test_yaml_expr /tests/1/state/retry = True
+    grep -Eq '^ *# - Failures localised to package 0$' "$outputfile"
+}
+
 selftest_freeze_socket1_common() {
     declare -A yamldump
     test_fail_socket1 sandstone_selftest -vvv --on-crash=kill --on-hang=kill -e selftest_freeze_socket1 --timeout=1s "$@"
