@@ -252,6 +252,7 @@ struct TestConfig
     };
 
     // test execution
+    bool ignore_mce_errors = false;
     bool selftest = false;
     bool ud_on_failure = false;
     bool use_strict_runtime = false;
@@ -297,7 +298,6 @@ struct SandstoneApplicationConfig {
     ForkMode fork_mode = SANDSTONE_DEFAULT_FORK_MODE;
 
     bool fatal_skips = false;
-    bool ignore_mce_errors = false;
     bool ignore_os_errors = false;
     bool force_test_time = false;
     bool service_background_scan = false;

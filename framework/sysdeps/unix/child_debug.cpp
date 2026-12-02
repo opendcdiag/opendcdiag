@@ -218,7 +218,8 @@ terminate_with_ignored_crash(const char *msg, Args... params)
     log_message_skip(-1, IgnoredMceCategory, msg, params...);
     log_warning("MCE was delivered to or is related to this thread");
 
-    sApp->test_thread_data(thread_num)->thread_state.store(thread_skipped, std::memory_order_release);
+    if (thread_num >= 0)
+        sApp->test_thread_data(thread_num)->thread_state.store(thread_skipped, std::memory_order_release);
     _exit(-EXIT_SKIP);
 }
 #pragma GCC diagnostic push
@@ -227,7 +228,7 @@ static void child_crash_handler(int signum, siginfo_t *si, void *ucontext)
 {
     if (!SandstoneConfig::RestrictedCommandLine) {
 #if defined(BUS_MCEERR_AO) && defined(BUS_MCEERR_AR)
-        if (signum == SIGBUS && sApp->ignore_mce_errors) {
+        if (signum == SIGBUS && sApp->shmem->cfg.ignore_mce_errors) {
             if (si->si_code == BUS_MCEERR_AO || si->si_code == BUS_MCEERR_AR) {
                 const char *extra = si->si_code == BUS_MCEERR_AO
                         ? "Action Optional" : "Action Required";
