@@ -15,8 +15,55 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include <windows.h>
+
+int sandstone_generation_open(char *name_template)
+{
+    if (_mktemp_s(name_template, strlen(name_template) + 1))
+        return -1;
+    return _open(name_template, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY | _O_NOINHERIT,
+                 _S_IREAD | _S_IWRITE);
+}
+
+int sandstone_generation_publish(const char *staging, const char *destination)
+{
+    if (MoveFileExA(staging, destination, 0))
+        return 0;
+    errno = GetLastError() == ERROR_ALREADY_EXISTS || GetLastError() == ERROR_FILE_EXISTS
+            ? EEXIST : EIO;
+    return -1;
+}
+
+int sandstone_generation_open_log(const char *path, int flags, int mode)
+{
+    (void)mode;
+    DWORD creation = flags & _O_EXCL ? CREATE_NEW : OPEN_ALWAYS;
+    HANDLE file = CreateFileA(path, GENERIC_READ | GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, creation,
+                              FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (file == INVALID_HANDLE_VALUE) {
+        errno = GetLastError() == ERROR_FILE_EXISTS ? EEXIST : EIO;
+        return -1;
+    }
+    BY_HANDLE_FILE_INFORMATION info;
+    if (!GetFileInformationByHandle(file, &info)
+            || (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
+        CloseHandle(file);
+        errno = EISDIR;
+        return -1;
+    }
+    if ((flags & _O_TRUNC) && !SetEndOfFile(file)) {
+        CloseHandle(file);
+        errno = EIO;
+        return -1;
+    }
+    int fd = _open_osfhandle((intptr_t)file, _O_RDWR | _O_BINARY | _O_NOINHERIT);
+    if (fd < 0)
+        CloseHandle(file);
+    return fd;
+}
 
 #ifndef RtlGenRandom
 #  define RtlGenRandom SystemFunction036

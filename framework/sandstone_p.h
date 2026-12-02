@@ -173,6 +173,25 @@ struct ChildExitStatus
     struct rusage usage = {};
 };
 
+struct alignas(64) GenerationResult
+{
+    uint64_t case_id = 0;
+    SandstoneCrossCheck::Digest input = {};
+    SandstoneCrossCheck::Digest output = {};
+    bool ready = false;
+    bool all_workers_passed = false;
+    TestResult outcome = TestResult::Skipped;
+    bool complete = false;
+};
+
+bool generation_start(const char *destination);
+int generation_open_log(std::string &path, int flags, int mode);
+bool generation_write_row(const char *name, const std::string &seed);
+bool generation_commit();
+void generation_abort();
+TestResult run_generation_case(const struct test *test, const std::string &seed, uint64_t case_id,
+                               bool ssl_ready);
+
 struct test_group
 {
    const char *id;
@@ -275,6 +294,7 @@ struct TestConfig
     bool log_test_knobs = false;
     bool has_replay = false;
     bool has_replay_output = false;
+    bool generating = false;
     SandstoneCrossCheck::Digest replay_input_digest = {};
     SandstoneCrossCheck::Digest replay_output_digest = {};
 };
@@ -318,6 +338,7 @@ struct SandstoneApplicationConfig {
     int total_retest_count = -2;
     int max_test_count = INT_MAX;
     int max_test_loop_count = 0;
+    int generation_cases = 1;
 
     static constexpr int DefaultTemperatureThreshold = -1;
     int thermal_throttle_temp = DefaultTemperatureThreshold;
@@ -348,6 +369,8 @@ struct SandstoneApplication : SandstoneApplicationConfig, public test_the_test_d
     std::vector<test_data_per_thread> user_thread_data;
     SandstoneCrossCheck::CrossCheckState crosscheck_state;
     std::shared_ptr<const SandstoneCrossCheck::ReplayReference> active_replay;
+    bool generating = false;
+    GenerationResult *generation_result = nullptr;
     PerThreadData::Main *main_thread_data_ptr;  // points to somewhere in the shmem
     PerThreadData::Test *test_thread_data_ptr;  // points to somewhere in the shmem
     SharedMemory *shmem = nullptr;
@@ -683,6 +706,7 @@ int logging_stdout_fd(void);
 void logging_init_global(void);
 void logging_init_global_child();
 int logging_close_global(int exitcode);
+void logging_generation_io_error(const char *operation, int error);
 void logging_print_log_file_name();
 void logging_restricted(LogLevelVerbosity level, const char *fmt, ...);
 void logging_printf(LogLevelVerbosity level, const char *msg, ...) ATTRIBUTE_PRINTF(2, 3);

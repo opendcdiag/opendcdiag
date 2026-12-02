@@ -50,6 +50,11 @@ extern "C" {
 #define noexcept __attribute__((__nothrow__))
 #endif
 
+/* Private framework artifact helpers, not a test-authoring API. */
+int sandstone_generation_open(char *name_template);
+int sandstone_generation_publish(const char *staging, const char *destination);
+int sandstone_generation_open_log(const char *path, int flags, int mode);
+
 #define SANDSTONE_STRINGIFY(name)       SANDSTONE_STRINGIFY2(name)
 #define SANDSTONE_STRINGIFY2(name)      #name
 

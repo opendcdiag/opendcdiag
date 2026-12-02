@@ -4,6 +4,7 @@
  */
 
 #include "sandstone_p.h"
+#include "generation_p.hpp"
 #include "gtest/gtest.h"
 
 thread_local int thread_num = -1;
@@ -115,9 +116,75 @@ TEST(ReplayTransport, DigestDecodeIsExactAndTransactional)
         EXPECT_FALSE(decode_digest(text, digest));
         EXPECT_EQ(digest, original);
     }
-    ASSERT_TRUE(decode_digest(std::string(64, 'A'), digest));
+    ASSERT_TRUE(decode_digest( std::string(64, 'A'), digest));
     EXPECT_EQ(format_digest(digest), std::string(64, 'a'));
     ASSERT_TRUE(decode_digest(format_digest(original), digest));
     EXPECT_EQ(digest, original);
+}
+
+TEST_F(ReplaySeed, GenerationCursorOwnsAndAdvancesBeforeCallbacks)
+{
+    GenerationSeedCursor cursor("LCG:1");
+    std::set<std::string> seen;
+    std::string expected = "LCG:1";
+    for (int i = 0; i < 5; ++i) {
+        auto seed = cursor.next();
+        ASSERT_TRUE(seed);
+        EXPECT_EQ(*seed, expected);
+        EXPECT_TRUE(seen.insert(*seed).second);
+        ASSERT_EQ(random_load_seed_checked(*seed), RandomSeedResult::Success);
+        random_advance_seed();
+        expected = random_format_seed();
+        for (int n = 0; n < i * 19; ++n)
+            random64();
+    }
+    cursor.begin_test();
+    EXPECT_EQ(cursor.next(), expected);
+}
+
+TEST_F(ReplaySeed, GenerationCursorRejectsConstantAndFixedRepeats)
+{
+    GenerationSeedCursor constant("Constant:1");
+    EXPECT_TRUE(constant.next());
+    EXPECT_FALSE(constant.next());
+    sApp->shmem->cfg.random_control_flags = uint32_t(TestConfig::RandomControl::fixed_seed);
+    GenerationSeedCursor fixed("LCG:1");
+    EXPECT_TRUE(fixed.next());
+    EXPECT_FALSE(fixed.next());
+    fixed.begin_test();
+    EXPECT_EQ(fixed.next(), "LCG:1");
+}
+
+TEST(GenerationTransport, CompletionIdentityEligibilityAndFailurePrecedence)
+{
+    GenerationResult candidate{ .case_id = 7 };
+    EXPECT_EQ(generation_collect_result(candidate, 7, TestResult::Passed), TestResult::OperatingSystemError);
+    candidate.ready = true;
+    EXPECT_EQ(generation_collect_result(candidate, 7, TestResult::Passed), TestResult::OperatingSystemError);
+    candidate.complete = true;
+    candidate.outcome = TestResult::Passed;
+    candidate.all_workers_passed = true;
+    EXPECT_EQ(generation_collect_result(candidate, 8, TestResult::Passed), TestResult::OperatingSystemError);
+    EXPECT_EQ(generation_collect_result(candidate, 7, TestResult::Passed), TestResult::Passed);
+    candidate.all_workers_passed = false;
+    EXPECT_EQ(generation_collect_result(candidate, 7, TestResult::Passed), TestResult::Skipped);
+    candidate.ready = false;
+    candidate.outcome = TestResult::Failed;
+    EXPECT_EQ(generation_collect_result(candidate, 7, TestResult::Skipped), TestResult::Failed);
+    EXPECT_EQ(generation_collect_result(candidate, 7, TestResult::TimedOut), TestResult::TimedOut);
+    candidate = GenerationResult{ .case_id = 8 };
+    EXPECT_FALSE(candidate.ready);
+    EXPECT_FALSE(candidate.complete);
+    EXPECT_EQ(candidate.input, SandstoneCrossCheck::Digest{});
+    EXPECT_EQ(generation_collect_result(candidate, 8, TestResult::Passed), TestResult::OperatingSystemError);
+}
+
+TEST(GenerationFormatter, ExactDurationlessFieldsOwnedSeedAndLeadingZeros)
+{
+    GenerationResult candidate;
+    candidate.output.fill(0xab);
+    EXPECT_EQ(generation_format_row("test", "Constant:0x0001", candidate),
+              "test seed=Constant:0x0001 in=" + std::string(64, '0')
+              + " out=" + SandstoneCrossCheck::format_digest(candidate.output) + "\n");
 }
 } // namespace

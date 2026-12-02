@@ -104,7 +104,9 @@ struct ReplayFixtureConfig {
     bool missing;
     unsigned bad;
     bool init_output;
+    std::string captures;
     unsigned bad_worker;
+    unsigned batch;
     bool two_names;
     bool change_output;
 } replay_fixture_config;
@@ -126,6 +128,10 @@ int replay_outcome(std::string_view outcome, const char *phase)
         return -EIO;
     if (outcome == "exit65")
         _exit(EX_DATAERR);
+    if (outcome == "exit0")
+        _exit(EXIT_SUCCESS);
+    if (outcome == "exit_skip")
+        _exit(test_result_to_exit_code(TestResult::Skipped));
     if (outcome == "exit69")
         _exit(EX_UNAVAILABLE);
     if (outcome == "freeze") {
@@ -147,14 +153,16 @@ static int selftest_replay_init(struct test *test)
         bool(get_testspecific_knob_value_uint(test, "missing", 0)),
         unsigned(get_testspecific_knob_value_uint(test, "bad", 0)),
         bool(get_testspecific_knob_value_uint(test, "init_output", 0)),
+        get_testspecific_knob_value_string(test, "captures", "both"),
         unsigned(get_testspecific_knob_value_uint(test, "bad_worker", UINT_MAX)),
+        unsigned(get_testspecific_knob_value_uint(test, "batch", 1)),
         bool(get_testspecific_knob_value_uint(test, "two_names", 0)),
         (get_testspecific_knob_value_uint(test, "later", 0) && sApp->shmem->current_iteration_count > 0)
             || (get_testspecific_knob_value_uint(test, "nonfirst_slice", 0)
                 && sApp->main_thread_data()->device_range.starting_device > 0),
     };
-    auto first = get_testspecific_knob_value_string(test, "init_first", "pass");
-    if (replay_init_count++ == 0 && std::string_view(first) != "pass")
+    auto first = get_testspecific_knob_value_string(test, "init_first", "");
+    if (replay_init_count++ == 0 && !std::string_view(first).empty())
         replay_fixture_config.init = first;
     if (replay_fixture_config.worker == "retry_output") {
         replay_fixture_config.change_output = test_is_retry();
@@ -162,13 +170,22 @@ static int selftest_replay_init(struct test *test)
     }
     log_info("Replay fixture init seed %s", random_format_seed().c_str());
     uint8_t value = uint8_t(random32());
-    set_input(replay_input, &value, 1, "replay input");
-    if (replay_fixture_config.init_output) {
-        value += 3;
-        submit_output(replay_output, &value, 1, "replay init");
-    }
+    auto captures = std::string_view(replay_fixture_config.captures);
+    size_t count = captures == "empty" ? 0 : 1;
+    if (captures != "none" && captures != "output")
+        set_input(replay_input, &value, count, "replay input");
+    value += 3;
+    if (captures != "none" && captures != "input"
+            && (replay_fixture_config.init_output
+                || (sApp->generating && replay_fixture_config.bad == 1 && sApp->thread_count == 1)))
+        submit_output(replay_output, &value, count, "replay init");
     install_failure_callback(output_failure_callback, nullptr, output_callback_cleanup);
     random64();
+    auto consume = get_testspecific_knob_value_uint(test, "consume", 0);
+    while (consume--)
+        random64();
+    auto pause = get_testspecific_knob_value_uint(test, "init_pause_ms", 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(pause));
     return replay_outcome(replay_fixture_config.init, "init");
 }
 
@@ -178,43 +195,80 @@ static int selftest_replay_run(struct test *test, int thread)
     bool targeted_worker = replay_fixture_config.bad_worker == UINT_MAX
             || replay_fixture_config.bad_worker == unsigned(thread);
     bool skip_with_output = targeted_worker && replay_fixture_config.worker == "skip_with_output";
-    if (targeted_worker && replay_fixture_config.worker != "pass" && !skip_with_output)
+    if (replay_fixture_config.worker == "skip_one") {
+        if (thread == 0)
+            return replay_outcome("skip", "worker");
+    } else if ((sApp->generating || targeted_worker) && replay_fixture_config.worker != "pass"
+            && replay_fixture_config.worker != "skip_with_output") {
         return replay_outcome(replay_fixture_config.worker, "worker");
+    }
+    if (replay_fixture_config.captures == "none" || replay_fixture_config.captures == "input")
+        return EXIT_SUCCESS;
+    if (replay_fixture_config.captures == "output") {
+        uint8_t value = 3;
+        submit_output(replay_output, &value, 1, nullptr);
+        return EXIT_SUCCESS;
+    }
+    if (replay_fixture_config.captures == "empty") {
+        submit_output(replay_output, static_cast<const uint8_t *>(nullptr), 0, nullptr);
+        return EXIT_SUCCESS;
+    }
     auto input = get_input(replay_input);
     if (input.size() != 1)
         report_fail_msg("Replay fixture input unavailable in worker");
     if (replay_fixture_config.missing && targeted_worker)
         return EXIT_SUCCESS;
 
-    uint8_t value = input[0] + 3;
-    if (replay_fixture_config.change_output
-            || (replay_fixture_config.bad == 1 && (thread == 0 || replay_fixture_config.init_output)))
-        ++value;
+    uint8_t first_value = input[0] + 3;
+    bool bad_first = replay_fixture_config.bad == 1
+            && (replay_fixture_config.bad_worker == UINT_MAX
+                ? (thread == 0 || replay_fixture_config.init_output)
+                : targeted_worker);
+    if (replay_fixture_config.change_output || bad_first)
+        ++first_value;
+    bool bad_repeat = targeted_worker && replay_fixture_config.bad == 2;
+    bool submitted = false;
     do {
-        submit_output(replay_output, &value, 1, nullptr);
-        if (replay_fixture_config.two_names || skip_with_output) {
-            uint8_t extra = value ^ 0xff;
-            submit_output(replay_extra, &extra, 1, nullptr);
+        for (unsigned i = 0; i < replay_fixture_config.batch; ++i) {
+            uint8_t value = first_value;
+            if (sApp->generating && bad_repeat && submitted)
+                ++value;
+            if (targeted_worker && replay_fixture_config.bad == 3) {
+                uint8_t expected = value + 1;
+                memcmp_or_fail(&value, &expected, sizeof(value));
+            }
+            submit_output(replay_output, &value, 1, nullptr);
+            if (replay_fixture_config.two_names || skip_with_output) {
+                uint8_t extra = value ^ 0xff;
+                submit_output(replay_extra, &extra, 1, nullptr);
+            }
+            if (skip_with_output)
+                return replay_outcome("skip", "worker");
+            // Replay needs a repeat even if the worker has no time for another iteration.
+            if (bad_repeat && !sApp->generating) {
+                uint8_t changed = value + 1;
+                submit_output(replay_output, &changed, 1, nullptr);
+            }
+            submitted = true;
+            random64();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
-        if (skip_with_output)
-            return replay_outcome("skip", "worker");
-        if (replay_fixture_config.bad == 2) {
-            uint8_t changed = value + 1;
-            submit_output(replay_output, &changed, 1, nullptr);
-        }
-        random64();
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
     } while (test_time_condition(test));
     return EXIT_SUCCESS;
 }
 
 static int selftest_replay_cleanup(struct test *)
 {
-    const auto &inputs = sApp->crosscheck_state.inputs;
-    auto it = inputs.find(replay_input.name);
-    if (it == inputs.end() || it->second.count != 1 || !it->second.storage
-            || get_input(replay_input).size() != 1)
-        report_fail_msg("Replay fixture storage released before cleanup");
+    auto captures = std::string_view(replay_fixture_config.captures);
+    if (captures != "none" && captures != "output") {
+        size_t expected_count = captures == "empty" ? 0 : 1;
+        const auto &inputs = sApp->crosscheck_state.inputs;
+        auto it = inputs.find(replay_input.name);
+        if (it == inputs.end() || it->second.count != expected_count
+                || (expected_count && !it->second.storage)
+                || get_input(replay_input).size() != expected_count)
+            report_fail_msg("Replay fixture storage released before cleanup");
+    }
     log_info("Replay fixture cleanup retained storage");
     return replay_outcome(replay_fixture_config.cleanup, "cleanup");
 }
