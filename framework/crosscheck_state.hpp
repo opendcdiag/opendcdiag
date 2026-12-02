@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <functional>
 #include <limits>
@@ -41,6 +42,8 @@ struct CapturedSlot {
 };
 
 using OutputMap = std::map<std::string, CapturedSlot, std::less<>>;
+
+bool hash_captured_map(const OutputMap &outputs, uint8_t digest[32]);
 
 struct ThreadOutputs {
     OutputMap snapshots;
