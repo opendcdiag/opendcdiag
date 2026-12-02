@@ -35,6 +35,7 @@
 #include "sandstone_p.h"
 #include "topology.h"
 
+#include <atomic>
 #include <exception>
 #include <unordered_map>
 
@@ -1201,21 +1202,87 @@ static void force_call(uintptr_t ptr)
     reinterpret_cast<void (*)(void)>(ptr)();
 }
 
-static void cause_sigbus()
+template <typename Load>
+static void with_sigbus_mapping(Load load)
 {
     // SIGBUS happens if memory can't be faulted in, instead of invalid
-    // addresses. We cause that by shrinkingi the file we've memory mapped.
+    // addresses. We cause that by shrinking the file we've memory mapped.
     int fd = open_memfd(MemfdCloseOnExec);
     IGNORE_RETVAL(ftruncate(fd, 4096));
     void *ptr = mmap(nullptr, 4096, PROT_READ, MAP_SHARED, fd, 0);
     IGNORE_RETVAL(ftruncate(fd, 0));
 
-    int result = force_memory_load(uintptr_t(ptr));
-    (void) result;
+    load(uintptr_t(ptr));
 
     munmap(ptr, 4096);
     close(fd);
 }
+
+static void cause_sigbus()
+{
+    with_sigbus_mapping(force_memory_load);
+}
+
+#if defined(__linux__) && defined(BUS_MCEERR_AR) && SANDSTONE_CHILD_DEBUG_CRASHES && !SANDSTONE_RESTRICTED_CMDLINE
+using SigbusHandler = void (*)(int, siginfo_t *, void *);
+static std::atomic<SigbusHandler> sigbus_crash_handler;
+static std::atomic<tid_t> sigbus_mce_tid;
+static std::atomic<uintptr_t> sigbus_mce_address;
+static_assert(decltype(sigbus_crash_handler)::is_always_lock_free);
+static_assert(decltype(sigbus_mce_tid)::is_always_lock_free);
+static_assert(decltype(sigbus_mce_address)::is_always_lock_free);
+
+static void forward_sigbus_as_mce(int signum, siginfo_t *info, void *ucontext)
+{
+    auto handler = sigbus_crash_handler.load(std::memory_order_acquire);
+    if (info->si_code == BUS_ADRERR) {
+        uintptr_t address = sigbus_mce_address.load(std::memory_order_acquire);
+        if (address != 0 && address == uintptr_t(info->si_addr) &&
+            sigbus_mce_tid.load(std::memory_order_relaxed) == gettid()) {
+            siginfo_t mce_info = *info;
+            mce_info.si_code = BUS_MCEERR_AR;
+            handler(signum, &mce_info, ucontext);
+            return;
+        }
+    }
+    handler(signum, info, ucontext);
+}
+
+static void load_as_sigbus_mce(uintptr_t address)
+{
+    struct sigaction action;
+    if (sigaction(SIGBUS, nullptr, &action) != 0) {
+        log_error("Cannot read the SIGBUS handler: %s", strerror(errno));
+        return;
+    }
+    if (!(action.sa_flags & SA_SIGINFO) || !action.sa_sigaction) {
+        log_error("This selftest requires the SIGBUS crash handler (--on-crash=context)");
+        return;
+    }
+
+    // Only one thread installs the wrapper, but another thread may enter it.
+    sigbus_crash_handler.store(action.sa_sigaction, std::memory_order_release);
+    struct sigaction wrapper = action;
+    wrapper.sa_sigaction = forward_sigbus_as_mce;
+    if (sigaction(SIGBUS, &wrapper, nullptr) != 0) {
+        log_error("Cannot wrap the SIGBUS handler: %s", strerror(errno));
+        return;
+    }
+
+    sigbus_mce_tid.store(gettid(), std::memory_order_relaxed);
+    sigbus_mce_address.store(address, std::memory_order_release);
+    // force_memory_load has a compiler barrier before the faulting load.
+    force_memory_load(address);
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    sigbus_mce_address.store(0, std::memory_order_relaxed);
+    IGNORE_RETVAL(sigaction(SIGBUS, &action, nullptr));
+}
+
+static void cause_sigbus_mce()
+{
+    with_sigbus_mapping(load_as_sigbus_mce);
+}
+#endif
 
 static void cause_sigsegv_null()
 {
@@ -2509,6 +2576,21 @@ DECLARE_SELFTEST(selftest_sigbus, "Crashes with SIGBUS")
     .desired_duration = -1,
     .quality_level = TEST_QUALITY_PROD,
 END_DECLARE_TEST
+#if defined(__linux__) && defined(BUS_MCEERR_AR) && SANDSTONE_CHILD_DEBUG_CRASHES && !SANDSTONE_RESTRICTED_CMDLINE
+DECLARE_SELFTEST(selftest_sigbus_mce, "Crashes with SIGBUS and simulates a machine check signal code")
+    .groups = DECLARE_TEST_GROUPS(&group_negative),
+    .test_run = selftest_crash_run<cause_sigbus_mce>,
+    .desired_duration = -1,
+    .quality_level = TEST_QUALITY_PROD,
+END_DECLARE_TEST
+DECLARE_SELFTEST(selftest_sigbus_mce_init, "Crashes with SIGBUS on init and simulates a machine check signal code")
+    .groups = DECLARE_TEST_GROUPS(&group_negative),
+    .test_init = selftest_crash_initcleanup<cause_sigbus_mce>,
+    .test_run = selftest_pass_run,
+    .desired_duration = -1,
+    .quality_level = TEST_QUALITY_PROD,
+END_DECLARE_TEST
+#endif
 DECLARE_SELFTEST(selftest_sigsegv_init, "Crashes with SIGSEGV (data) on init")
     .groups = DECLARE_TEST_GROUPS(&group_negative),
     .test_init = selftest_crash_initcleanup<cause_sigsegv_null>,
