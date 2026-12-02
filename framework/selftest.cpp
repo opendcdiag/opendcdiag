@@ -2252,6 +2252,22 @@ DECLARE_SELFTEST(selftest_sigsegv_socket1, "Crashes with SIGSEGV (data) derefere
     .desired_duration = -1,
     .quality_level = TEST_QUALITY_PROD,
 END_DECLARE_TEST
+#if SANDSTONE_DEVICE_CPU
+DECLARE_SELFTEST(selftest_fail_isolate_socket1, "Fails on workers of socket 1 in isolate-socket mode")
+    .groups = nullptr,
+    .test_run = selftest_if_socket1_run<selftest_fail_run>,
+    .desired_duration = -1,
+    .quality_level = TEST_QUALITY_PROD,
+    .flags = test_schedule_isolate_socket,
+END_DECLARE_TEST
+DECLARE_SELFTEST(selftest_fail_isolate_socket1_package_only, "Fails on socket 1 with package-only attribution")
+    .groups = nullptr,
+    .test_run = selftest_if_socket1_run<selftest_fail_run>,
+    .desired_duration = -1,
+    .quality_level = TEST_QUALITY_PROD,
+    .flags = test_schedule_isolate_socket | test_failure_package_only,
+END_DECLARE_TEST
+#endif
 
     /* Negative tests */
 

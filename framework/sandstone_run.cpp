@@ -1496,30 +1496,43 @@ static StartedChild spawn_child(const char *test_id, int child_number,
     return ret;
 }
 
-static int slices_for_test(const struct test *test)
+static SlicePlans::Type slice_plan_type_for_test(const struct test *test)
 {
-    SlicePlans::Type type = [=]() {
-        switch (test->flags & test_schedule_mask) {
-        case test_schedule_sequential:  // sequential tests see the full system
-        case test_schedule_fullsystem:
-            return SlicePlans::FullSystem;
+    switch (test->flags & test_schedule_mask) {
+    case test_schedule_sequential:  // sequential tests see the full system
+    case test_schedule_fullsystem:
+        return SlicePlans::FullSystem;
 
-        case test_schedule_isolate_socket:
-            return SlicePlans::IsolateSockets;
+    case test_schedule_isolate_socket:
+        return SlicePlans::IsolateSockets;
 
 #ifdef SANDSTONE_DEVICE_CPU
-        case test_schedule_isolate_coregroup:
-            return SlicePlans::IsolateCoreGroup;
+    case test_schedule_isolate_coregroup:
+        return SlicePlans::IsolateCoreGroup;
 #elif defined(SANDSTONE_DEVICE_GPU)
-        case test_schedule_isolate_numa_domain:
-            return SlicePlans::IsolateNuma;
+    case test_schedule_isolate_numa_domain:
+        return SlicePlans::IsolateNuma;
 #endif
 
-        case test_schedule_default:
-            break;
-        }
-        return SlicePlans::Heuristic;
-    }();
+    case test_schedule_default:
+        break;
+    }
+    return SlicePlans::Heuristic;
+}
+
+int planned_worker_slice_count(const struct test *test)
+{
+    if (test->flags & test_in_parent)
+        return 1;
+    if (test->flags & test_init_in_parent)
+        return 0;
+    SlicePlans::Type type = slice_plan_type_for_test(test);
+    return type == SlicePlans::FullSystem ? 1 : int(sApp->slice_plans.plans[type].size());
+}
+
+static int slices_for_test(const struct test *test)
+{
+    SlicePlans::Type type = slice_plan_type_for_test(test);
     if (type == SlicePlans::FullSystem) {
         sApp->main_thread_data()->device_range = { 0, sApp->device_count };
         sApp->main_thread_data()->thread_range = { 0, sApp->thread_count };

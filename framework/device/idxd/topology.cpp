@@ -267,10 +267,8 @@ void apply_deviceset_param(const char *param)
 /// Example: "X.:..X" means device 0 has two WQs (first failed),
 /// and device 1 has three WQs (only the last failed).
 /// Returns an empty string if there are no failures in any WQ.
-std::string build_failure_mask_for_topology(const struct test* test)
+std::string build_failure_mask_for_topology(const struct test *, int)
 {
-    UNUSED_ARGS(test);
-
     std::string mask;
     int total_fail_count = 0;
 

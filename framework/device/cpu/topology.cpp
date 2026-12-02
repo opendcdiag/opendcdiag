@@ -1785,13 +1785,26 @@ void rebuild_topology()
     // implement once it's needed
 }
 
+static std::vector<int> assigned_workers_by_cpu(int slice_count)
+{
+    std::vector<int> workers(device_count(), -1);
+    for_each_test_thread([&](PerThreadData::Test *, int worker, int cpu) {
+        workers[cpu] = worker;
+    }, slice_count);
+    return workers;
+}
+
 void analyze_test_failures_for_topology(const struct test *test, const PerThreadFailures &per_thread_failures)
 {
-    Topology topology  = Topology::topology();
-    if (!topology.isValid()) {
-        // can't use this information
+    const Topology &topology = Topology::topology();
+    int slice_count = planned_worker_slice_count(test);
+    if (!topology.isValid() || slice_count == 0)
         return;
-    } else if (test->flags & test_failure_package_only) {
+
+    // Retries of the same test use the same slice plan. Failure patterns are
+    // indexed by packed worker, not by the CPU assigned to that worker.
+    auto workers = assigned_workers_by_cpu(slice_count);
+    if (test->flags & test_failure_package_only) {
         // Failure cannot be attributed to a single thread or core.  Let's see if it
         // can be pinned down to a single package.
         logging_printf(LOG_LEVEL_VERBOSE(1), "# Topology analysis:\n");
@@ -1807,14 +1820,14 @@ void analyze_test_failures_for_topology(const struct test *test, const PerThread
         int failed_packages = 0;
         int last_bad_package = -1;
         for (size_t p = 0; p < topology.packages.size(); ++p) {
-            Topology::Package *pkg = &topology.packages[p];
-            for (size_t c = 0; c < pkg->cores.size(); ++c) {
-                Topology::Core *core = &pkg->cores[c];
-                for (const Topology::Thread &thr : core->threads) {
-                    if (per_thread_failures[thr.cpu()] && (pkg_failures[p] == -1)) {
-                        last_bad_package = pkg->id();
+            const auto &pkg = topology.packages[p];
+            for (const auto &core : pkg.cores) {
+                for (const Topology::Thread &thr : core.threads) {
+                    int worker = workers[thr.cpu()];
+                    if (worker >= 0 && per_thread_failures[worker] && (pkg_failures[p] == -1)) {
+                        last_bad_package = pkg.id();
                         failed_packages++;
-                        pkg_failures[p] = pkg->id();
+                        pkg_failures[p] = pkg.id();
                     }
                 }
             }
@@ -1832,37 +1845,39 @@ void analyze_test_failures_for_topology(const struct test *test, const PerThread
         // valid topology, we can do more a interesting analysis
         logging_printf(LOG_LEVEL_VERBOSE(1), "# Topology analysis:\n");
         for (size_t p = 0; p < topology.packages.size(); ++p) {
-            Topology::Package *pkg = &topology.packages[p];
-            for (size_t c = 0; c < pkg->cores.size(); ++c) {
-                Topology::Core *core = &pkg->cores[c];
-                bool all_threads_failed_once = true;
+            const auto &pkg = topology.packages[p];
+            for (size_t c = 0; c < pkg.cores.size(); ++c) {
+                const auto &core = pkg.cores[c];
                 bool all_threads_failed_equally = true;
                 int nthreads = 0;
+                int nfailures = 0;
                 PerThreadFailures::value_type fail_pattern = 0;
-                for (const Topology::Thread &thr : core->threads) {
-                    auto this_pattern = per_thread_failures[thr.cpu()];
-                    if (this_pattern == 0)
-                        all_threads_failed_once = false;
+                for (const Topology::Thread &thr : core.threads) {
+                    int worker = workers[thr.cpu()];
+                    if (worker < 0)
+                        continue;
+                    auto this_pattern = per_thread_failures[worker];
+                    nfailures += this_pattern != 0;
                     if (++nthreads == 1) {
                         // first thread of this core (maybe only)
                         fail_pattern = this_pattern;
-                    } else {
-                        if (this_pattern != fail_pattern)
-                            all_threads_failed_equally = false;
-                        if (this_pattern && !fail_pattern)
-                            fail_pattern = this_pattern;
+                    } else if (this_pattern != fail_pattern) {
+                        all_threads_failed_equally = false;
                     }
                 }
 
-                if (fail_pattern == 0) {
+                if (nfailures == 0) {
                     continue;       // no failure
+                } else if (size_t(nthreads) < core.threads.size()) {
+                    logging_printf(LOG_LEVEL_VERBOSE(1), "# - %d of %d assigned threads of package %d core %d failed at least once\n",
+                                   nfailures, nthreads, int(p), int(c));
                 } else if (nthreads == 1) {
                     logging_printf(LOG_LEVEL_VERBOSE(1), "# - Only thread of package %d core %d\n",
                                    int(p), int(c));
                 } else if (all_threads_failed_equally) {
                     logging_printf(LOG_LEVEL_VERBOSE(1), "# - All threads of package %d core %d failed exactly the same way\n",
                                    int(p), int(c));
-                } else if (all_threads_failed_once) {
+                } else if (nfailures == nthreads) {
                     logging_printf(LOG_LEVEL_VERBOSE(1), "# - All threads of package %d core %d failed at least once\n",
                                    int(p), int(c));
                 } else {
@@ -1880,11 +1895,12 @@ static char character_for_mask(uint32_t mask)
     return mask < 0xa ? '0' + mask : 'a' + mask - 0xa;
 }
 
-std::string Topology::build_failure_mask(const struct test *test) const
+std::string Topology::build_failure_mask(int slice_count) const
 {
     std::string result;
-    if (!isValid())
+    if (!isValid() || slice_count == 0)
         return result;
+    auto workers = assigned_workers_by_cpu(slice_count);
 
     // Get the number of cores to use in the mask. Physically, this is the same
     // in all the packages, but may be weird configurations depending on the
@@ -1910,8 +1926,10 @@ std::string Topology::build_failure_mask(const struct test *test) const
             int threadcount = 0;
             int failcount = 0;
             for (const Thread &t : core.threads) {
-                int cpu_id = t.cpu();
-                if (sApp->thread_data(cpu_id)->has_failed()) {
+                int worker = workers[t.cpu()];
+                if (worker < 0)
+                    continue;
+                if (sApp->test_thread_data(worker)->has_failed()) {
                     threadmask |= 1U << t.thread_id;
                     ++failcount;
                 }
@@ -1925,7 +1943,7 @@ std::string Topology::build_failure_mask(const struct test *test) const
             if (threadmask == 0) {
                 // no threads failed
                 c = '.';
-            } else if (failcount == threadcount) {
+            } else if (size_t(failcount) == core.threads.size()) {
                 // all threads failed
                 c = 'X';
             } else {
@@ -2001,9 +2019,12 @@ void print_temperature_of_device()
                    "# CPU temperatures: %s\n", format_socket_temperature_string(temperatures).c_str());
 }
 
-std::string build_failure_mask_for_topology(const struct test* test)
+std::string build_failure_mask_for_topology(const struct test *test, int slice_count)
 {
-    return Topology::topology().build_failure_mask(test);
+    // The logger still has a result slice for init-only tests, but no workers.
+    if ((test->flags & (test_in_parent | test_init_in_parent)) == test_init_in_parent)
+        return {};
+    return Topology::topology().build_failure_mask(slice_count);
 }
 
 uint32_t mixin_from_device_info(int thread_num)

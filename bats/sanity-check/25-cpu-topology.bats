@@ -476,6 +476,80 @@ crash_context_socket1_common() {
     crash_context_socket1_common  --max-cores-per-slice=1
 }
 
+thread_ratio_fail_socket1() {
+    local fork_mode=$1 testname=$2
+    shift 2
+    $is_debug || skip "Test only works with Debug builds to mock the topology"
+    if [[ $fork_mode = -fyes ]] && $is_windows; then
+        skip "Fork mode is unavailable on Windows"
+    fi
+
+    # This plan schedules one worker per package. Packed worker 1 is assigned to p1c0.
+    test_run_fakesockets sandstone_selftest -n4 "$fork_mode" --max-cores-per-slice=1 \
+        --thread-ratio=-1 -e "$testname" "$@"
+    [[ $status -eq 1 ]]
+    test_yaml_numeric /cpu-info@len 'value == 4'
+    test_yaml_expr /tests/0/result = fail
+    test_yaml_numeric /tests/0/threads@len 'value == 1'
+    test_yaml_expr /tests/0/threads/0/thread = 1
+    test_yaml_expr /tests/0/threads/0/id/package = 1
+    test_yaml_expr /tests/0/threads/0/id/core = 0
+}
+
+thread_ratio_cpu_mask() {
+    declare -A yamldump
+    thread_ratio_fail_socket1 "$1" selftest_fail_isolate_socket1
+    test_yaml_expr /tests/0/fail/cpu-mask = '._:X_'
+}
+
+thread_ratio_retry_analysis() {
+    local fork_mode=$1 testname=$2 expected_analysis=$3
+    declare -A yamldump
+    thread_ratio_fail_socket1 "$fork_mode" "$testname" \
+        --retest-on-failure=1 --total-retest-on-failure=1
+    test_yaml_numeric /tests@len 'value == 2'
+    test_yaml_expr /tests/1/state/retry = True
+    test_yaml_expr /tests/1/result = fail
+    run sed -nE 's/^ *# - (Only thread of package .*|Failures localised to package .*)$/\1/p' "$outputfile"
+    [[ $output = "$expected_analysis" ]]
+}
+
+@test "thread ratio CPU mask uses assigned CPUs (fork)" {
+    thread_ratio_cpu_mask -fyes
+}
+
+@test "thread ratio CPU mask uses assigned CPUs (exec)" {
+    thread_ratio_cpu_mask -fexec
+}
+
+@test "thread ratio retry analysis uses assigned CPUs (fork)" {
+    thread_ratio_retry_analysis -fyes selftest_fail_isolate_socket1 'Only thread of package 1 core 0'
+}
+
+@test "thread ratio retry analysis uses assigned CPUs (exec)" {
+    thread_ratio_retry_analysis -fexec selftest_fail_isolate_socket1 'Only thread of package 1 core 0'
+}
+
+@test "thread ratio package-only retry analysis uses assigned CPUs (fork)" {
+    thread_ratio_retry_analysis -fyes selftest_fail_isolate_socket1_package_only 'Failures localised to package 1'
+}
+
+@test "thread ratio package-only retry analysis uses assigned CPUs (exec)" {
+    thread_ratio_retry_analysis -fexec selftest_fail_isolate_socket1_package_only 'Failures localised to package 1'
+}
+
+@test "thread ratio reports an assigned SMT thread without counting its sibling" {
+    $is_debug || skip "Test only works with Debug builds to mock the topology"
+    (( MAX_PROC >= 4 )) || skip "Need at least 4 logical processors to run this test"
+    declare -A yamldump
+    SANDSTONE_MOCK_TOPOLOGY='p0c0t0 p0c0t1 p1c0t0 p1c0t1' sandstone_selftest \
+        -n4 -fexec --max-cores-per-slice=1 --thread-ratio=-1 -e selftest_fail_isolate_socket1 \
+        --retest-on-failure=1 --total-retest-on-failure=1
+    [[ $status -eq 1 ]]
+    test_yaml_expr /tests/0/fail/cpu-mask = '.:1'
+    grep -Eq '^ *# - 1 of 1 assigned threads of package 1 core 0 failed at least once$' "$outputfile"
+}
+
 function selftest_cpuset() {
     local expected_logical=$1
     local expected_package=$2
