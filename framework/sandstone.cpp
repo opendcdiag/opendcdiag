@@ -1031,17 +1031,13 @@ int main(int argc, char **argv)
     if (int ret = parse_cmdline(argc, argv, sApp, opts); ret != EXIT_SUCCESS) {
         return ret;
     }
+    if (opts.shmem_cfg.test_tests_enabled()) {
+        // disable retries in the test-the-test mode
+        sApp->retest_count = 0;
+    }
     if (any_device) {
         // copy data from cfg that needs to be in shared memory
         sApp->shmem->cfg = std::move(opts.shmem_cfg);
-    }
-
-    if (opts.test_tests) {
-        sApp->enable_test_tests();
-        if (sApp->test_tests_enabled()) {
-            // disable other options that don't make sense in this mode
-            sApp->retest_count = 0;
-        }
     }
 
 #if SANDSTONE_DEVICE_IDXD

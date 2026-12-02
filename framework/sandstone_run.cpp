@@ -315,7 +315,7 @@ void SandstoneMemcmpOrFail::report(const void *_actual, const void *_expected, s
 
 static bool shouldTestTheTest(const struct test *the_test)
 {
-    if (!sApp->test_tests_enabled())
+    if (!sApp->shmem->cfg.test_tests_enabled())
         return false;
     if constexpr (InterruptMonitor::InterruptMonitorWorks)
         if (the_test == &_test_mce_check)
@@ -1824,7 +1824,7 @@ TestResult run_one_test(const test_cfg_info &test_cfg, PerThreadFailures &per_th
         sApp->shmem->current_max_loop_count = sApp->max_test_loop_count;
     } else if (test->desired_duration == -1) {
         sApp->shmem->current_max_loop_count = -1;
-    } else if (sApp->test_tests_enabled()) {
+    } else if (sApp->shmem->cfg.test_tests_enabled()) {
         // don't fracture in the test-the-test mode
         sApp->shmem->current_max_loop_count = -1;
     } else if (test->fracture_loop_count == 0) {
