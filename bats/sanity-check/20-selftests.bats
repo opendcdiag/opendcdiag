@@ -2397,6 +2397,86 @@ selftest_crash_common() {
     selftest_crash_common selftest_sigbus SIGBUS
 }
 
+selftest_sigbus_context_run() {
+    if $is_windows || [[ `uname -s` != Linux ]]; then
+        skip "Linux-only test"
+    fi
+    if $is_asan; then
+        skip "Crashing tests skipped with ASAN"
+    fi
+
+    # Strip testenv's default, and avoid sandstone_selftest adding it back.
+    local SANDSTONE="${SANDSTONE% --ignore-mce-errors}"
+    # The Bats launcher can also supply the same default before testenv's options.
+    SANDSTONE="${SANDSTONE// --ignore-mce-errors / }"
+    local tests
+    tests=$($SANDSTONE --selftests --list-tests)
+    if ! grep -Fxq selftest_sigbus_mce <<< "$tests"; then
+        skip "SIGBUS machine check selftest unavailable in this build"
+    fi
+
+    local VALIDATION=dump
+    run_sandstone_yaml -n1 --disable "@postexec" --selftests --timeout=20s --retest-on-failure=0 \
+        -Y2 -vvv --on-crash=context "$@"
+}
+
+selftest_sigbus_context_crash() {
+    local signal_code=$1
+    shift
+    declare -A yamldump
+    selftest_sigbus_context_run "$@"
+    [[ "$status" -eq 1 ]]
+    test_yaml_regexp "/exit" fail
+    test_yaml_regexp "/tests/0/result" crash
+    test_yaml_regexp "/tests/0/result-details/crashed" True
+    local signum=$(kill -l BUS)
+    test_yaml_numeric "/tests/0/result-details/code" "value == $signum"
+    test_yaml_regexp "/tests/0/threads/1/messages/0/text" \
+        ".*Received signal $signum .*code=[0-9]+ \($signal_code\), RIP = .*"
+}
+
+selftest_sigbus_mce_skip() {
+    declare -A yamldump
+    selftest_sigbus_context_run --ignore-mce-errors "$@"
+    test_yaml_regexp "/tests/0/result" skip
+    [[ "$status" -eq 0 ]]
+    test_yaml_regexp "/exit" pass
+    test_yaml_regexp "/tests/0/skip-category" IgnoredMceCategory
+    test_yaml_regexp "/tests/0/skip-reason" 'Caught signal SIGBUS for MCE Error \(Action Required\)'
+}
+
+@test "selftest_sigbus_mce: fork without --ignore-mce-errors" {
+    selftest_sigbus_context_crash BUS_MCEERR_AR -e selftest_sigbus_mce -fyes
+}
+
+@test "selftest_sigbus_mce: fork with --ignore-mce-errors" {
+    selftest_sigbus_mce_skip -e selftest_sigbus_mce -fyes
+}
+
+@test "selftest_sigbus_mce: exec without --ignore-mce-errors" {
+    selftest_sigbus_context_crash BUS_MCEERR_AR -e selftest_sigbus_mce -fexec
+}
+
+@test "selftest_sigbus_mce: exec with --ignore-mce-errors" {
+    selftest_sigbus_mce_skip -e selftest_sigbus_mce -fexec
+}
+
+@test "selftest_sigbus_mce_init: fork with --ignore-mce-errors" {
+    selftest_sigbus_mce_skip -e selftest_sigbus_mce_init -fyes
+}
+
+@test "selftest_sigbus_mce_init: exec with --ignore-mce-errors" {
+    selftest_sigbus_mce_skip -e selftest_sigbus_mce_init -fexec
+}
+
+@test "selftest_sigbus: fork with --ignore-mce-errors" {
+    selftest_sigbus_context_crash BUS_ADRERR -e selftest_sigbus -fyes --ignore-mce-errors
+}
+
+@test "selftest_sigbus: exec with --ignore-mce-errors" {
+    selftest_sigbus_context_crash BUS_ADRERR -e selftest_sigbus -fexec --ignore-mce-errors
+}
+
 @test "selftest_sigsegv_init" {
     selftest_crash_common selftest_sigsegv SIGSEGV 0xC0000005 'Access violation'
 }

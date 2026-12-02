@@ -1234,6 +1234,42 @@ static void cause_sigbus()
     close(fd);
 }
 
+#if defined(__linux__) && defined(BUS_MCEERR_AR) && SANDSTONE_CHILD_DEBUG_CRASHES && !SANDSTONE_RESTRICTED_CMDLINE
+static void (*sigbus_crash_handler)(int, siginfo_t *, void *);
+
+static void forward_sigbus_as_mce(int signum, siginfo_t *info, void *ucontext)
+{
+    siginfo_t mce_info = *info;
+    mce_info.si_code = BUS_MCEERR_AR;
+    sigbus_crash_handler(signum, &mce_info, ucontext);
+}
+
+static void cause_sigbus_mce()
+{
+    struct sigaction action;
+    if (sigaction(SIGBUS, nullptr, &action) != 0) {
+        log_error("Cannot read the SIGBUS handler: %s", strerror(errno));
+        return;
+    }
+    if (!(action.sa_flags & SA_SIGINFO) || !action.sa_sigaction) {
+        log_error("This selftest requires the SIGBUS crash handler (--on-crash=context)");
+        return;
+    }
+
+    sigbus_crash_handler = action.sa_sigaction;
+    struct sigaction wrapper = action;
+    wrapper.sa_sigaction = forward_sigbus_as_mce;
+    if (sigaction(SIGBUS, &wrapper, nullptr) != 0) {
+        log_error("Cannot wrap the SIGBUS handler: %s", strerror(errno));
+        return;
+    }
+
+    // Keep the real fault address and context so the fault retries if the handler returns.
+    cause_sigbus();
+    IGNORE_RETVAL(sigaction(SIGBUS, &action, nullptr));
+}
+#endif
+
 static void cause_sigsegv_null()
 {
     // not exactly null, but first page
@@ -2566,6 +2602,21 @@ DECLARE_SELFTEST(selftest_sigbus, "Crashes with SIGBUS")
     .desired_duration = -1,
     .quality_level = TEST_QUALITY_PROD,
 END_DECLARE_TEST
+#if defined(__linux__) && defined(BUS_MCEERR_AR) && SANDSTONE_CHILD_DEBUG_CRASHES && !SANDSTONE_RESTRICTED_CMDLINE
+DECLARE_SELFTEST(selftest_sigbus_mce, "Crashes with SIGBUS and simulates a machine check signal code")
+    .groups = DECLARE_TEST_GROUPS(&group_negative),
+    .test_run = selftest_crash_run<cause_sigbus_mce>,
+    .desired_duration = -1,
+    .quality_level = TEST_QUALITY_PROD,
+END_DECLARE_TEST
+DECLARE_SELFTEST(selftest_sigbus_mce_init, "Crashes with SIGBUS on init and simulates a machine check signal code")
+    .groups = DECLARE_TEST_GROUPS(&group_negative),
+    .test_init = selftest_crash_initcleanup<cause_sigbus_mce>,
+    .test_run = selftest_pass_run,
+    .desired_duration = -1,
+    .quality_level = TEST_QUALITY_PROD,
+END_DECLARE_TEST
+#endif
 DECLARE_SELFTEST(selftest_sigsegv_init, "Crashes with SIGSEGV (data) on init")
     .groups = DECLARE_TEST_GROUPS(&group_negative),
     .test_init = selftest_crash_initcleanup<cause_sigsegv_null>,

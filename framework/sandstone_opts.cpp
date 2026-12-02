@@ -925,7 +925,7 @@ struct ProgramOptionsParser {
 
         app_cfg->force_test_time = opts_map.contains(force_test_time_option);
         app_cfg->fatal_skips = opts_map.contains(fatal_skips_option);
-        app_cfg->ignore_mce_errors = opts_map.contains(ignore_mce_errors_option);
+        opts.shmem_cfg.ignore_mce_errors = opts_map.contains(ignore_mce_errors_option);
         app_cfg->ignore_os_errors = opts_map.contains(ignore_os_errors_option);
 #if SANDSTONE_FREQUENCY_MANAGER
         app_cfg->vary_frequency_mode = opts_map.contains(vary_frequency);

@@ -1158,7 +1158,7 @@ int main(int argc, char **argv)
     /* Add the postexec tests to the set. They will be kept last by
      * SandstoneTestSet in case randomization is requested. */
     for (auto postexec_test : test_set->get_postexec_tests()) {
-        if (postexec_test != &_test_mce_check || (postexec_test == &_test_mce_check && !sApp->ignore_mce_errors))
+        if (postexec_test != &_test_mce_check || !sApp->shmem->cfg.ignore_mce_errors)
             test_set->add(postexec_test);
     }
 
