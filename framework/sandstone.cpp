@@ -529,7 +529,7 @@ static bool should_start_next_iteration(void)
 
     if (!sApp->shmem->cfg.use_strict_runtime) {
         /* do we have time for one more run? */
-        MonotonicTimePoint end = sApp->endtime;
+        MonotonicTimePoint end = sApp->shmem->cfg.run_endtime;
         if (end != MonotonicTimePoint::max())
             end -= average_time;
         if (wallclock_deadline_has_expired(end))
@@ -554,7 +554,7 @@ static SandstoneTestSet::EnabledTestList::iterator get_first_test()
 static SandstoneTestSet::EnabledTestList::iterator
 get_next_test(SandstoneTestSet::EnabledTestList::iterator next_test)
 {
-    if (sApp->shmem->cfg.use_strict_runtime && wallclock_deadline_has_expired(sApp->endtime))
+    if (sApp->shmem->cfg.use_strict_runtime && wallclock_deadline_has_expired(sApp->shmem->cfg.run_endtime))
         return test_set->end();
 
     ++next_test;

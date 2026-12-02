@@ -241,7 +241,7 @@ TEST(ProgramOptionsParser, last_option_takes_precedence__duration)
         };
         auto ret = opts.parse(6, argv, &cfg);
         EXPECT_EQ(ret, EXIT_SUCCESS);
-        EXPECT_EQ(cfg.endtime - cfg.starttime, std::chrono::minutes(2));
+        EXPECT_EQ(opts.shmem_cfg.run_endtime - cfg.starttime, std::chrono::minutes(2));
         sb.check_eq(EMPTY_STR); // no messages printed
     }
 
@@ -259,7 +259,7 @@ TEST(ProgramOptionsParser, last_option_takes_precedence__duration)
         };
         auto ret = opts.parse(6, argv, &cfg);
         EXPECT_EQ(ret, EXIT_SUCCESS);
-        EXPECT_EQ(cfg.endtime - cfg.starttime, std::chrono::seconds(123));
+        EXPECT_EQ(opts.shmem_cfg.run_endtime - cfg.starttime, std::chrono::seconds(123));
         sb.check_eq(EMPTY_STR); // no messages printed
     }
 }
@@ -560,7 +560,7 @@ TEST(ProgramOptionsParser, duration_set_to_forever_works)
     };
     auto ret = opts.parse(2, argv, &cfg);
     EXPECT_EQ(ret, EXIT_SUCCESS);
-    EXPECT_EQ(cfg.endtime, MonotonicTimePoint::max());
+    EXPECT_EQ(opts.shmem_cfg.run_endtime, MonotonicTimePoint::max());
     sb.check_eq(EMPTY_STR); // no messages printed
 }
 

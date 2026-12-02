@@ -264,6 +264,7 @@ struct TestConfig
     bool sync_thread_start = false;
     RescheduleMode reschedule_mode = RescheduleMode::unset;
     uint32_t random_control_flags = 0;
+    MonotonicTimePoint run_endtime = {};
 
     // logging parameters
     LogLevelVerbosity verbosity = LogLevelVerbosity::Error;
@@ -290,7 +291,6 @@ struct SandstoneApplicationConfig {
     const char *syslog_ident = nullptr;
 
     MonotonicTimePoint starttime = MonotonicTimePoint::clock::now();
-    MonotonicTimePoint endtime;
     ShortDuration test_time = {};
     ShortDuration max_test_time = {};
     ShortDuration timeout_to_kill = std::chrono::seconds(20);
