@@ -59,7 +59,7 @@ public:
         return !packages.empty();
     }
 
-    std::string build_failure_mask(const struct test *test) const;
+    std::string build_failure_mask(int slice_count) const;
 
     static const Topology &topology();
     struct Data;

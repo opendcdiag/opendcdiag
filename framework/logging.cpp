@@ -1914,7 +1914,7 @@ std::string YamlLogger::fail_info_details()
 
     std::string seed = random_format_seed();
     std::string time = format_duration(earliest_fail, FormatDurationOptions::WithoutUnit);
-    std::string fail_mask = build_failure_mask_for_topology(test);
+    std::string fail_mask = build_failure_mask_for_topology(test, slices.size());
 
     result.reserve(strlen("  fail: { cpu-mask: '', time-to-fail: , seed: '' }\n") +
                    seed.size() + time.size() + fail_mask.size());
