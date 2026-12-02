@@ -917,11 +917,12 @@ struct ProgramOptionsParser {
             }
         }
 
+        static_assert(!ProgramOptions{}.fatal_errors, "must default to false: set with |= below");
         static_assert(!ProgramOptions{}.test_set_config.randomize, "must default to false: set with |= below");
         static_assert(!ProgramOptions{}.shmem_cfg.use_strict_runtime, "must default to false: set with |= below");
 
         // boolean flags
-        opts.fatal_errors = opts_map.contains('F');
+        opts.fatal_errors |= opts_map.contains('F');
 
         opts.test_set_config.ignore_unknown_tests = opts_map.contains(ignore_unknown_tests_option);
         opts.test_set_config.randomize |= opts_map.contains(test_list_randomize_option);
