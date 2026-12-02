@@ -935,6 +935,7 @@ struct ProgramOptionsParser {
         opts.shmem_cfg.use_strict_runtime = opts_map.contains(strict_runtime_option);
         opts.shmem_cfg.sync_thread_start = opts_map.contains(sync_thread_start_option);
         opts.shmem_cfg.ud_on_failure = opts_map.contains(ud_on_failure_option);
+        opts.shmem_cfg.test_tests = opts_map.contains(test_tests_option);
 #if SANDSTONE_DEVICE_IDXD
         opts.idxd_default_config = opts_map.contains(idxd_default_config_option);
 #endif
@@ -1199,9 +1200,6 @@ struct ProgramOptionsParser {
                     return EX_USAGE;
                 }
             }
-        }
-        if (opts_map.contains(test_tests_option)) {
-            opts.test_tests = true;
         }
         if (auto value = string_opt_for(total_retest_on_failure)) {
             auto maybe_int = ParseIntArgument<>{

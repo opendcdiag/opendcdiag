@@ -844,6 +844,42 @@ result_sequence_reset() {
     done
 }
 
+check_test_tests_timedpass_noloop() {
+    if ! $is_debug; then
+        skip "Debug-only test"
+    fi
+    declare -A yamldump
+    local diagnostic='run() function did not call test_time_condition() in any thread'
+    local mode args
+    for mode; do
+        if $is_windows && [[ "$mode" == yes ]]; then
+            continue
+        fi
+        args=(-n1 -f "$mode" -e selftest_timedpass_noloop -t 10)
+        sandstone_selftest "${args[@]}"
+        [[ "$status" -eq 0 ]]
+        test_yaml_regexp "/tests/0/result" pass
+        if grep -Fq "$diagnostic" "$outputfile"; then
+            echo "Unexpected diagnostic without --test-tests in fork mode $mode: $diagnostic"
+            return 1
+        fi
+
+        sandstone_selftest "${args[@]}" --test-tests --retest-on-failure=1
+        grep -F "$diagnostic" "$outputfile"
+        [[ "$status" -eq 1 ]]
+        test_yaml_regexp "/tests/0/result" fail
+        test_yaml_numeric "/tests@len" 'value == 1'
+    done
+}
+
+@test "selftest_timedpass_noloop --test-tests in fork and no-fork modes" {
+    check_test_tests_timedpass_noloop no yes
+}
+
+@test "selftest_timedpass_noloop --test-tests in exec mode" {
+    check_test_tests_timedpass_noloop exec
+}
+
 @test "selftest_pass --sync-thread-start" {
     # The --sync-thread-start barrier must not hang under normal operation:
     # the run should complete and pass just like without the option.

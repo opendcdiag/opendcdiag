@@ -181,8 +181,6 @@ struct test_group
 
 template <bool IsDebug> struct test_the_test_data
 {
-    bool test_tests_enabled() const { return false; }
-    void enable_test_tests()                       {}
     void prepare_test_tests(const struct test *)   {}
     void at_run_threads_start(const struct test *) {}
     void at_loop_start(const struct test *)        {}
@@ -208,10 +206,6 @@ template <> struct test_the_test_data<true>
     MonotonicTimePoint time_at_test_start;
     MonotonicTimePoint time_at_run_threads_start;
     size_t hwm_at_start;
-    bool test_tests = false;
-
-    bool test_tests_enabled() const { return test_tests; }
-    void enable_test_tests()        { test_tests = true; }
 
     void prepare_test_tests(const struct test *);
     void at_run_threads_start(const struct test *);
@@ -261,6 +255,7 @@ struct TestConfig
     bool selftest = false;
     bool ud_on_failure = false;
     bool use_strict_runtime = false;
+    bool test_tests = false;
     bool sync_thread_start = false;
     RescheduleMode reschedule_mode = RescheduleMode::unset;
     uint32_t random_control_flags = 0;
@@ -272,6 +267,8 @@ struct TestConfig
     OutputFormat output_format = DefaultOutputFormat;
     uint8_t output_yaml_indent = 0;
     bool log_test_knobs = false;
+
+    bool test_tests_enabled() const { return SandstoneConfig::Debug && test_tests; }
 };
 
 // Isolate variables set during opts parsing into a separate struct.
