@@ -1557,6 +1557,31 @@ test_list_file_ignores_beta() {
     test_list_randomize -e
 }
 
+@test "--1sec randomizes test order" {
+    declare -A yamldump
+    local -a runs=()
+    local minlines=-1
+
+    for run in 1 2 3; do
+        sandstone_selftest --1sec -e @positive
+        local executed=`for ((i = 0; i < yamldump[/tests@len]; ++i)); do
+            echo "${yamldump[/tests/$i/test]}"
+        done | uniq`
+        printf '=== Executed list %d ===\n%s\n' $run "$executed"
+        runs+=("$executed")
+
+        local lines=`wc -l <<<"$executed"`
+        if ((minlines < 0 || lines < minlines)); then
+            minlines=$lines
+        fi
+    done
+
+    local first=`head -n $minlines <<<"${runs[0]}"`
+    local second=`head -n $minlines <<<"${runs[1]}"`
+    local third=`head -n $minlines <<<"${runs[2]}"`
+    [[ "$first" != "$second" || "$first" != "$third" ]]
+}
+
 @test "selftest_test_mainproc" {
     declare -A yamldump
     sandstone_selftest -e selftest_test_mainproc
