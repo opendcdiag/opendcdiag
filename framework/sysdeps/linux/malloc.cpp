@@ -31,7 +31,20 @@
 #  endif
 
 extern "C" {
-#define DECLARE_OVERRIDE(FUNC)  extern decltype(FUNC) __libc_ ## FUNC
+// Declare glibc's real allocators with plain function types, not with
+// decltype() of the public functions: that would carry over attributes such as
+// alloc_size, which tell the compiler the block is exactly as big as requested.
+// We clear up to malloc_usable_size() below, which is often larger, and with
+// _FORTIFY_SOURCE=3 the fortified memset() would then abort the application.
+using calloc_fn = void *(size_t, size_t);
+using malloc_fn = void *(size_t);
+using memalign_fn = void *(size_t, size_t);
+using posix_memalign_fn = int (void **, size_t, size_t);
+using pvalloc_fn = void *(size_t);
+using realloc_fn = void *(void *, size_t);
+using valloc_fn = void *(size_t);
+
+#define DECLARE_OVERRIDE(FUNC)  extern FUNC ## _fn __libc_ ## FUNC
 
 // The following lines are parsed by the buildsystem, so be careful when
 // modifying them. See extract-malloc.sh.
