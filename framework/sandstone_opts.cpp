@@ -917,11 +917,14 @@ struct ProgramOptionsParser {
             }
         }
 
+        static_assert(!ProgramOptions{}.test_set_config.randomize, "must default to false: set with |= below");
+        static_assert(!ProgramOptions{}.shmem_cfg.use_strict_runtime, "must default to false: set with |= below");
+
         // boolean flags
         opts.fatal_errors = opts_map.contains('F');
 
         opts.test_set_config.ignore_unknown_tests = opts_map.contains(ignore_unknown_tests_option);
-        opts.test_set_config.randomize = opts_map.contains(test_list_randomize_option);
+        opts.test_set_config.randomize |= opts_map.contains(test_list_randomize_option);
 
         app_cfg->force_test_time = opts_map.contains(force_test_time_option);
         app_cfg->fatal_skips = opts_map.contains(fatal_skips_option);
@@ -932,7 +935,7 @@ struct ProgramOptionsParser {
         app_cfg->vary_uncore_frequency_mode = opts_map.contains(vary_uncore_frequency);
 #endif
 
-        opts.shmem_cfg.use_strict_runtime = opts_map.contains(strict_runtime_option);
+        opts.shmem_cfg.use_strict_runtime |= opts_map.contains(strict_runtime_option);
         opts.shmem_cfg.sync_thread_start = opts_map.contains(sync_thread_start_option);
         opts.shmem_cfg.ud_on_failure = opts_map.contains(ud_on_failure_option);
 #if SANDSTONE_DEVICE_IDXD
