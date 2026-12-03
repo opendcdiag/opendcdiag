@@ -1800,7 +1800,7 @@ inline AbstractLogger::AbstractLogger(const struct test *test, std::span<const C
         }
     }
 
-    if (testResult == TestResult::Passed && pc == sc)
+    if (testResult == TestResult::Passed && pc > 0 && pc == sc)
         testResult = TestResult::Skipped;       // all threads skipped
 }
 

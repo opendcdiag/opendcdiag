@@ -1590,7 +1590,7 @@ static void run_one_test_children(ChildrenList &children, const struct test *tes
 
 static void run_one_test_init_in_parent(ChildrenList &children, const struct test *test)
 {
-    // Set up device/thread ranges so logging can iterate over them
+    // Reset all thread data, including workers left over from the previous test.
     sApp->main_thread_data()->device_range = { 0, sApp->device_count };
     sApp->main_thread_data()->thread_range = { 0, sApp->thread_count };
 
@@ -1598,6 +1598,9 @@ static void run_one_test_init_in_parent(ChildrenList &children, const struct tes
 
     TestResult res;
     init_per_thread_data();
+    bool workerless = !test->test_run && !test->test_cleanup;
+    if (workerless)
+        sApp->main_thread_data()->thread_range = { 0, 0 };
     sApp->test_phase = SandstoneApplication::TestPhase::Init;
     int ret = test->test_init(const_cast<struct test *>(test));
     sApp->test_phase = SandstoneApplication::TestPhase::Framework;
@@ -1612,6 +1615,8 @@ static void run_one_test_init_in_parent(ChildrenList &children, const struct tes
             res = TestResult::Skipped;
         } else if (main->has_failed()) {
             res = TestResult::Failed;
+        } else if (workerless) {
+            res = TestResult::Passed;
         } else {
             assert(!"Internal error: init-in-parent succeeded");
             __builtin_unreachable();

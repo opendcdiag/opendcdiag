@@ -336,7 +336,8 @@ typedef enum test_flag {
 
     /// Indicates the test's init function should be run in the parent, to log
     /// the state. Do not cause a "memory" effect between tests, and do not use
-    /// the random generator.
+    /// the random generator. A clean success is allowed only if both test_run
+    /// and test_cleanup are absent; no workers are started.
     test_init_in_parent             = 0x10000,
 
     /// Indicates that test will be run entirely in parent, regardless of mode selected
