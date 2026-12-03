@@ -652,6 +652,40 @@ function selftest_log_skip_init_common() {
     done
 }
 
+@test "selftest_timedpass --strict-runtime with no overall deadline" {
+    declare -A yamldump
+    local mode
+    for mode in no yes exec; do
+        if $is_windows && [[ "$mode" == yes ]]; then
+            continue
+        fi
+        # -T forever cycles the test list unless we also cap the number of tests.
+        sandstone_selftest -n1 -f "$mode" -e selftest_timedpass -t 5s -T forever \
+            --strict-runtime --max-test-count=1 --max-test-loop-count=2 -vvv
+        [[ "$status" -eq 0 ]]
+        test_yaml_regexp "/tests/0/result" pass
+        test_yaml_numeric "/tests/0/threads/1/loop-count" 'value == 2'
+    done
+}
+
+@test "selftest_timedpass --strict-runtime with a finite overall deadline" {
+    declare -A yamldump
+    local mode
+    for mode in no yes exec; do
+        if $is_windows && [[ "$mode" == yes ]]; then
+            continue
+        fi
+        sandstone_selftest -n1 -f "$mode" -e selftest_timedpass_no_fracture -t 5s -T 1s \
+            --strict-runtime --max-test-count=2
+        [[ "$status" -eq 0 ]]
+        test_yaml_regexp "/tests/0/result" pass
+        # An early return would allow another attempt before the overall deadline.
+        test_yaml_numeric "/tests@len" 'value == 1'
+        # Leave room for scheduling delays while ruling out the full attempt budget.
+        test_yaml_numeric "/tests/0/test-runtime" 'value < 5000'
+    done
+}
+
 lifecycle_fork_modes() {
     local mode
     for mode in no yes exec; do
