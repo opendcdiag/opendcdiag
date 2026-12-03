@@ -245,6 +245,7 @@ struct SlicePlans
 
 void slice_plan_init_for_device(SlicePlans::SlicesArray& plans, int max_cores_per_slice);
 int slice_plan_init_for_threads(SlicePlans::SlicesArray& plans, ThreadRatio thread_ratio);
+int planned_worker_slice_count(const struct test *test);
 
 template <typename EnabledDevices>
 EnabledDevices detect_devices();
@@ -255,7 +256,7 @@ void setup_devices(const EnabledDevices& enabled_devices);
 void restrict_topology(DeviceRange range);
 void rebuild_topology();
 void analyze_test_failures_for_topology(const struct test *test, const PerThreadFailures &per_thread_failures);
-std::string build_failure_mask_for_topology(const struct test* test);
+std::string build_failure_mask_for_topology(const struct test *test, int slice_count);
 
 void print_temperature_of_device();
 
