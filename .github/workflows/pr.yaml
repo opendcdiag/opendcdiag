@@ -86,12 +86,13 @@ jobs:
         run: |
           ulimit -St 120
           SANDSTONE_BIN=builddir/opendcdiag bats -t bats/sanity-check
-      - name: run some selftests in -fexec mode
+      - name: run selected sanity checks in -fexec mode
         if: ${{ matrix.selftests }}
         shell: bash
         run: |
           ulimit -St 120
-          SANDSTONE="builddir/opendcdiag -fexec" bats -t bats/sanity-check-fexec
+          SANDSTONE_BIN=builddir/opendcdiag SANDSTONE="builddir/opendcdiag -fexec" \
+            bats -t bats/sanity-check-fexec bats/sanity-check/26-smi-count.bats
       - name: run tests quickly
         shell: bash
         run: |
