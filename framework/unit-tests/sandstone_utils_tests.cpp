@@ -7,6 +7,7 @@
 #include "gtest/gtest.h"
 #include "sandstone_chrono.h"
 #include "sandstone_data.h"
+#include "sandstone_p.h"
 #include "sandstone_utils.h"
 #include "sandstone_yaml.h"
 
@@ -483,20 +484,6 @@ static_assert(TypeToDataType<__float128>::Type == Float128Data);
 #endif
 } // namespace
 
-// dummy mocks to allow new_random_xxx() compilation
-__attribute__((weak)) uint32_t random32() {
-    return random();
-}
-uint64_t set_random_bits(unsigned num_bits_to_set, uint32_t bitwidth) {
-    if (bitwidth > 64) {
-        assert(!"bitwidth > 64");
-    }
-    uint64_t r = random32();
-    r <<= 32;
-    r |= random32();
-    return r & MASK(bitwidth);
-}
-
 // test conversion f32 -> bf8 (s.eeeee.mm)
 TEST(FloatConversions, BF8fromFloat)
 {
@@ -885,6 +872,7 @@ int test_floats_prototypes_cpp(void)
 }
 
 TEST(FloatGeneration, new_random_float_prototypes) {
+    random_init_global("LCG:1");
     // briefly verify C interface
     ASSERT_EQ(0, test_floats_prototypes_c());
     ASSERT_EQ(0, test_floats_prototypes_cpp());

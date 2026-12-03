@@ -702,6 +702,7 @@ uint64_t set_random_bits(unsigned num_bits_to_set, uint32_t bitwidth) {
     return value;
 }
 
+#ifndef SANDSTONE_UNITTESTS
 extern "C" {
 // banned functions: seeding
 #pragma GCC visibility push(default)
@@ -828,3 +829,4 @@ unsigned random_device::operator()()
     return random32();
 }
 #endif
+#endif // !SANDSTONE_UNITTESTS

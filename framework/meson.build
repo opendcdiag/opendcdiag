@@ -361,6 +361,8 @@ framework_a = static_library(
 )
 
 unittests_sources += files(
+    'random.cpp',
+    'unit-tests/random_tests.cpp',
     'crosscheck_state.cpp',
     'sandstone_chrono.cpp',
     'sandstone_data.cpp',

@@ -443,8 +443,13 @@ struct SandstoneApplication::SharedMemory
 
 inline SandstoneApplication *_sApp() noexcept
 {
+#ifdef SANDSTONE_UNITTESTS
+    static SandstoneApplication *app = new SandstoneApplication;
+    return app;
+#else
     alignas(SandstoneApplication) static std::uint8_t aligned_storage[sizeof(SandstoneApplication)];
     return reinterpret_cast<SandstoneApplication *>(aligned_storage);
+#endif
 }
 
 #define sApp    _sApp()
