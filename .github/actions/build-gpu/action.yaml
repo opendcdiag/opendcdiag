@@ -27,15 +27,18 @@ runs:
     - name: Install distro packages
       shell: bash
       run: |
-        DEBIAN_FRONTEND=noninteractive apt-get -y update
-        DEBIAN_FRONTEND=noninteractive apt-get -y install ca-certificates gpg software-properties-common wget
+        export ${{ inputs.env }}
+        echo "CC=${CC} CXX=${CXX}"
+        apt_opts="-y -o Acquire::Retries=5 -o APT::Update::Error-Mode=any"
+        DEBIAN_FRONTEND=noninteractive apt-get $apt_opts update
+        DEBIAN_FRONTEND=noninteractive apt-get $apt_opts install ca-certificates gpg software-properties-common wget
         add-apt-repository -y ppa:ubuntu-toolchain-r/test
         install -d -m 0755 /etc/apt/keyrings
         wget -qO - https://repositories.intel.com/gpu/intel-graphics.key | gpg --dearmor --yes -o /etc/apt/keyrings/intel-graphics.gpg
         printf 'deb [arch=amd64 signed-by=/etc/apt/keyrings/intel-graphics.gpg] https://repositories.intel.com/gpu/ubuntu noble unified\n' >/etc/apt/sources.list.d/intel-gpu.list
-        DEBIAN_FRONTEND=noninteractive apt-get -y update
+        DEBIAN_FRONTEND=noninteractive apt-get $apt_opts update
         echo "::group::Installing build dependencies"
-        DEBIAN_FRONTEND=noninteractive apt-get -y install \
+        DEBIAN_FRONTEND=noninteractive apt-get $apt_opts install \
             bats \
             ca-certificates \
             ${CXX:-g++} \
@@ -59,6 +62,7 @@ runs:
             libigdfcl2 \
             libigc2
         echo "::endgroup::"
+        command -v "${CC:-gcc}" "${CXX:-g++}"
     - name: Install Level Zero 1.32.0
       shell: bash
       run: |
