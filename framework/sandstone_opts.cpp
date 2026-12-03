@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <version>
 
 #include <getopt.h>
 #if __has_include(<paths.h>)
@@ -917,9 +918,13 @@ struct ProgramOptionsParser {
             }
         }
 
+        // These asserts need constexpr std::vector and std::string (C++20);
+        // guarded so that older toolchains still build.
+#if __cpp_lib_constexpr_vector >= 201907L && __cpp_lib_constexpr_string >= 201907L
         static_assert(!ProgramOptions{}.fatal_errors, "must default to false: set with |= below");
         static_assert(!ProgramOptions{}.test_set_config.randomize, "must default to false: set with |= below");
         static_assert(!ProgramOptions{}.shmem_cfg.use_strict_runtime, "must default to false: set with |= below");
+#endif
 
         // boolean flags
         opts.fatal_errors |= opts_map.contains('F');
