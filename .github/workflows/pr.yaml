@@ -156,8 +156,8 @@ jobs:
     strategy:
       matrix:
         include:
-        - { name: GCC, unittests: "unittests", env: "CC=gcc-16 CXX=g++-16" }
-        - { name: GCC-NoLogging, unittests: "unittests", env: "CC=gcc-16 CXX=g++-16", meson_args: "-Dlogging_format=no_output" }
+        - { name: GCC, unittests: "unittests", env: "CC=gcc-14 CXX=g++-14" }
+        - { name: GCC-NoLogging, unittests: "unittests", env: "CC=gcc-14 CXX=g++-14", meson_args: "-Dlogging_format=no_output" }
     steps:
       - name: Install git
         run: apt-get update && apt-get install -y --no-install-recommends ca-certificates git
