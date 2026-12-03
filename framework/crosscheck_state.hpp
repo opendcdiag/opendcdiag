@@ -7,6 +7,7 @@
 #define SANDSTONE_CROSSCHECK_STATE_HPP
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -27,6 +28,40 @@
 enum class LogicalProcessor : int;
 
 namespace SandstoneCrossCheck {
+
+using Digest = std::array<uint8_t, 32>;
+
+inline bool decode_digest(std::string_view text, Digest &digest)
+{
+    if (text.size() != digest.size() * 2)
+        return false;
+    Digest decoded;
+    auto nibble = [](char c) {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    for (size_t i = 0; i < decoded.size(); ++i) {
+        int hi = nibble(text[2 * i]), lo = nibble(text[2 * i + 1]);
+        if (hi < 0 || lo < 0)
+            return false;
+        decoded[i] = uint8_t(hi * 16 + lo);
+    }
+    digest = decoded;
+    return true;
+}
+
+inline std::string format_digest(const Digest &digest)
+{
+    constexpr char hex[] = "0123456789abcdef";
+    std::string result(digest.size() * 2, '0');
+    for (size_t i = 0; i < digest.size(); ++i) {
+        result[2 * i] = hex[digest[i] >> 4];
+        result[2 * i + 1] = hex[digest[i] & 15];
+    }
+    return result;
+}
 
 template<typename T> inline constexpr char CAPTURE_TYPE_TOKEN = 0;
 

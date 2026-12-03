@@ -7,6 +7,7 @@
 #include "sandstone_p.h"
 
 #include <algorithm>
+#include <charconv>
 #include <memory>
 #include <new>
 #include <random>
@@ -559,6 +560,52 @@ std::string random_format_seed()
     result += ':';
     result += sApp->random_engine->globalState();
     return result;
+}
+
+RandomSeedResult random_load_seed_checked(std::string_view seed)
+{
+    auto colon = seed.find(':');
+    if (colon == std::string_view::npos || colon + 1 == seed.size())
+        return RandomSeedResult::Invalid;
+    auto name = seed.substr(0, colon);
+    auto state = seed.substr(colon + 1);
+    decltype(sApp->random_engine) candidate;
+    if (name == "AES") {
+        SandstoneCrossCheck::Digest decoded;
+        if (!SandstoneCrossCheck::decode_digest(state, decoded))
+            return RandomSeedResult::Invalid;
+        if (!haveAes())
+            return RandomSeedResult::Unavailable;
+#ifdef RANDOM_HAS_AES
+        static_assert(decoded.size() == sizeof(aes_engine::state));
+        candidate.reset(new EngineWrapper<aes_engine>(AESSequence));
+        memcpy(candidate->per_thread[0].u8, decoded.data(), decoded.size());
+#endif
+    } else if (name == "Constant" || name == "LCG") {
+        uint32_t value;
+        int base = 10;
+        if (name == "Constant" && state.starts_with("0x")) {
+            base = 16;
+            state.remove_prefix(2);
+        }
+        auto [end, error] = std::from_chars(state.data(), state.data() + state.size(), value, base);
+        if (error != std::errc{} || end != state.data() + state.size())
+            return RandomSeedResult::Invalid;
+        if (name == "Constant") {
+            candidate.reset(new EngineWrapper<constant_value_engine>(Constant));
+            new (candidate->per_thread[0].u8) constant_value_engine(value);
+        } else {
+            if (value < 1 || value > 0x7ffffffe)
+                return RandomSeedResult::Invalid;
+            candidate.reset(new EngineWrapper<std::minstd_rand>(LCG));
+            new (candidate->per_thread[0].u8) std::minstd_rand(value);
+        }
+    } else {
+        return RandomSeedResult::Invalid;
+    }
+    candidate->saveEngineState();
+    sApp->random_engine = std::move(candidate);
+    return RandomSeedResult::Success;
 }
 
 void random_advance_seed() noexcept
