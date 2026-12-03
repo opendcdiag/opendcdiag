@@ -31,11 +31,12 @@ static char *selftest_datacompare_fail_double_cb(void *token, ptrdiff_t idx)
 {
     // same content as formatter lambda in selftest_datacomparefail_run()
     char *buf;
-    asprintf(&buf, "data of type '%s' at index %td\n"
-                   "rare: false\n"
-                   "modified_at: %td\n"
-                   "count: %zu",
-             "double", idx, idx, *(size_t *)token);
+    int ret = asprintf(&buf, "data of type '%s' at index %td\n"
+                             "rare: false\n"
+                             "modified_at: %td\n"
+                             "count: %zu",
+                       "double", idx, idx, *(size_t *)token);
+    (void) ret;
     return buf;
 }
 
