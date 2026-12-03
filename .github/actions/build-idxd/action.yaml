@@ -28,9 +28,12 @@ runs:
     - name: Install distro packages
       shell: bash
       run: |
-        DEBIAN_FRONTEND=noninteractive apt-get -y update
+        export ${{ inputs.env }}
+        echo "CC=${CC} CXX=${CXX}"
+        apt_opts="-y -o Acquire::Retries=5 -o APT::Update::Error-Mode=any"
+        DEBIAN_FRONTEND=noninteractive apt-get $apt_opts update
         echo "::group::Installing build dependencies"
-        DEBIAN_FRONTEND=noninteractive apt-get -y install \
+        DEBIAN_FRONTEND=noninteractive apt-get $apt_opts install \
             bats \
             ca-certificates \
             ${CC-g++} \
@@ -53,6 +56,7 @@ runs:
             uuid-dev \
             libaccel-config-dev
         echo "::endgroup::"
+        command -v "${CC:-gcc}" "${CXX:-g++}"
     - uses: actions/checkout@v6
     - name: meson setup
       shell: bash
