@@ -55,6 +55,7 @@ struct Common
         CallbackCalled = 0x0001,
         CrossCheckFailure = 0x0002, // first failure uses cross-check placement, not assigned device
         CrossCheckNoMajority = 0x0020,
+        ReplayActivationRejected = 0x0040,
     };
     uint32_t thread_flags;
     friend constexpr inline uint32_t operator|(Flag f1, Flag f2)

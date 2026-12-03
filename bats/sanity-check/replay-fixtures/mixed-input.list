@@ -1,0 +1,9 @@
+# Copyright 2026 Intel Corporation.
+# SPDX-License-Identifier: Apache-2.0
+# Same independent framing as lcg1-input.list. Seed 2 first sample is 96542:
+# input uint8 = 30. Duplicate and interleaved rows stay independent.
+selftest_replay:10 seed=LCG:1 in=9f8bd51fb5bc85cd8a57866dc8007edda713677efed64759a6ce0f8116c5edb9
+selftest_replay:10 seed=LCG:2 in=2f8db4662161eefba81c2032eb719ae1af78dbba647665d371727c5982e8f730
+selftest_pass
+selftest_replay:10
+selftest_replay : 10 seed=LCG:1 in=9F8BD51FB5BC85CD8A57866DC8007EDDA713677EFED64759A6CE0F8116C5EDB9

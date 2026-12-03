@@ -53,6 +53,7 @@ struct test_cfg_info {
     struct test *test = nullptr;
     test_status status = not_found;
     ShortDuration duration = ShortDuration::zero();
+    std::shared_ptr<const SandstoneCrossCheck::ReplayReference> replay;
 
     /* implicit */ test_cfg_info(struct test *test = nullptr) : test(test) {}
 };

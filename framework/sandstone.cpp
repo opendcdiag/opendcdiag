@@ -23,6 +23,7 @@
 #include <chrono>
 #include <map>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include <sys/mman.h>
@@ -626,7 +627,26 @@ static int exec_mode_run(int argc, char **argv)
     if (tests_to_run.size() != 1) return EX_DATAERR;
 
     logging_init_global_child();
-    random_init_global(argv[3]);
+    if (sApp->shmem->cfg.has_replay) {
+        auto reject_activation = [&](int code) {
+            sApp->select_main_thread(child_number);
+            sApp->main_thread_data()->thread_flags |=
+                    uint32_t(PerThreadData::Common::Flag::ReplayActivationRejected);
+            return code;
+        };
+        if (random_load_seed_checked(argv[3]) != RandomSeedResult::Success)
+            return reject_activation(EX_DATAERR);
+#if SANDSTONE_SSL_BUILD
+        bool ssl_ready = sandstone_ssl_init_checked();
+#else
+        constexpr bool ssl_ready = false;
+#endif
+        if (!ssl_ready)
+            return reject_activation(EX_UNAVAILABLE);
+        random_restore_seed();
+    } else {
+        random_init_global(argv[3]);
+    }
     make_rescheduler(sApp->shmem->cfg.reschedule_mode);
 
     load_test_knob_args({ argv + 4, argv + argc });
@@ -1214,10 +1234,12 @@ int main(int argc, char **argv)
     logging_printf(LOG_LEVEL_VERBOSE(1), "THIS IS AN UNOPTIMIZED BUILD: DON'T TRUST TEST TIMING!\n");
 #endif
 
+    std::optional<bool> ssl_ready;
 #if SANDSTONE_SSL_BUILD
     if (SANDSTONE_SSL_LINKED || sApp->current_fork_mode() != SandstoneApplication::ForkMode::exec_each_test) {
-        sandstone_ssl_init();
-        sandstone_ssl_rand_init();
+        ssl_ready = sandstone_ssl_init_checked();
+        if (*ssl_ready)
+            sandstone_ssl_rand_init();
     }
 #endif
 
@@ -1246,7 +1268,12 @@ int main(int argc, char **argv)
             }
         }
 
-        lastTestResult = run_one_test(*it, per_thread_failures);
+#if SANDSTONE_SSL_BUILD
+        // Loaded SSL in exec mode is only needed in the parent for Replay.
+        if (it->replay && !ssl_ready.has_value())
+            ssl_ready = sandstone_ssl_init_checked();
+#endif
+        lastTestResult = run_one_test(*it, per_thread_failures, ssl_ready.value_or(false));
 
         total_tests_run++;
         if (lastTestResult == TestResult::Failed) {
