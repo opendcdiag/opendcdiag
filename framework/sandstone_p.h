@@ -34,6 +34,7 @@
 
 #include "gettid.h"
 #include "crosscheck_state.hpp"
+#include "random_engine_fwd.h"
 #include "test_data.h"
 #include "topology.h"
 #if SANDSTONE_FREQUENCY_MANAGER
@@ -145,9 +146,6 @@ std::vector<struct test*> postexec_tests_for_device();
 * Returns formatted string, with comma separated features
 */
 std::string device_features_to_string(device_features_t f);
-
-struct RandomEngineWrapper;
-struct RandomEngineDeleter { void operator()(RandomEngineWrapper *) const; };
 
 enum class TestResult : int8_t {
     Skipped = -1,
@@ -359,7 +357,7 @@ struct SandstoneApplication : SandstoneApplicationConfig, public test_the_test_d
         void *token;
     } current_test_failure_callback = {};
 
-    std::unique_ptr<RandomEngineWrapper, RandomEngineDeleter> random_engine;
+    RandomEnginePtr random_engine;
 #if SANDSTONE_ULOG
     std::array<volatile uint32_t *, UlogCount> ulog_addresses = {};
 #endif

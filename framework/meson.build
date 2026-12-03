@@ -213,6 +213,7 @@ framework_files += files(
     'generated_vectors.c',
     'logging.cpp',
     'random.cpp',
+    'random_engine.cpp',
     'sandstone.cpp',
     'sandstone_chrono.cpp',
     'sandstone_context_dump.cpp',
@@ -359,6 +360,8 @@ framework_a = static_library(
 )
 
 unittests_sources += files(
+    'random_engine.cpp',
+    'unit-tests/random_tests.cpp',
     'crosscheck_state.cpp',
     'sandstone_chrono.cpp',
     'sandstone_data.cpp',
