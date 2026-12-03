@@ -36,7 +36,7 @@ SANDSTONE_SSL_FUNCTIONS(DECLARE_SSL_POINTERS)
 bool OpenSSLWorking = false;
 #endif
 
-void sandstone_ssl_init()
+bool sandstone_ssl_init_checked()
 {
     bool failed = false;
 // Load library when not linked
@@ -62,7 +62,7 @@ void sandstone_ssl_init()
 
     // If not available, don't continue
     if (!libcrypto) {
-        return;
+        return false;
     }
 
     auto inner_resolve = [=](const char *name) {
@@ -86,13 +86,18 @@ void sandstone_ssl_init()
     SANDSTONE_SSL_FUNCTIONS(INITIALIZE_SSL_POINTERS)
 
     SANDSTONE_SSL_GENERIC_FUNCTIONS(CHECK_SSL_POINTERS)
-    if (!failed) {
-        s_OPENSSL_init_crypto(OPENSSL_INIT_NO_LOAD_CONFIG, nullptr);
-        s_OPENSSL_config(SANDSTONE_EXECUTABLE_NAME);
+    if (failed || s_OPENSSL_init_crypto(OPENSSL_INIT_NO_LOAD_CONFIG, nullptr) != 1)
+        return false;
+    s_OPENSSL_config(SANDSTONE_EXECUTABLE_NAME);
 #if SANDSTONE_SSL_LINKED == 0
-        OpenSSLWorking = true;
+    OpenSSLWorking = true;
 #endif
-    }
+    return true;
+}
+
+void sandstone_ssl_init()
+{
+    sandstone_ssl_init_checked();
 }
 
 #if SANDSTONE_SSL_BUILD

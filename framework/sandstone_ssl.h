@@ -2054,6 +2054,7 @@ extern bool OpenSSLWorking;
 
 SANDSTONE_SSL_FUNCTIONS(DECLARE_FUNCTIONS)
 void sandstone_ssl_init();
+bool sandstone_ssl_init_checked();
 std::string openssl_error_string();
 std::string openssl_info();
 
