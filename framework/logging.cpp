@@ -2274,7 +2274,7 @@ const char *YamlLogger::quality_string(const struct test *test)
     return "production";
 }
 
-void YamlLogger::print_fixed()
+void YamlLogger::print_fixed(int worker_slices)
 {
     using ::format_duration;
     Duration test_duration = MonotonicTimePoint::clock::now() - sApp->current_test_starttime;
@@ -2286,7 +2286,7 @@ void YamlLogger::print_fixed()
     logging_printf(LOG_LEVEL_VERBOSE(1), "  test-runtime: %s\n",
                    format_duration(test_duration, FormatDurationOptions::WithoutUnit).c_str());
 
-    print_fixed_for_device();
+    print_fixed_for_device(worker_slices);
 
     if (sApp->shmem->cfg.log_test_knobs) {
         LogMessagesFile main_mmap = maybe_mmap_log(sApp->main_thread_data());
@@ -2338,9 +2338,9 @@ void YamlLogger::print_thread_messages()
     for_each_test_thread(doprint, slices.size());
 }
 
-void YamlLogger::print()
+void YamlLogger::print(int worker_slices)
 {
-    print_fixed();
+    print_fixed(worker_slices);
     print_thread_messages();
     print_child_stderr_common([](int fd) {
         writeln(fd, indent_spaces(), "  stderr messages: |");
@@ -2449,7 +2449,8 @@ void YamlLogger::print_tests_header(TestHeaderTime mode)
 
 /// prints the results from running the test \c{test} (test number \c{tc})
 /// and returns the effective test result
-TestResult logging_print_results(std::span<const ChildExitStatus> status, const struct test *test)
+TestResult logging_print_results(std::span<const ChildExitStatus> status, const struct test *test,
+                                 int worker_slices)
 {
     switch (current_output_format()) {
 #if SANDSTONE_LOGGING_YAML_ONLY
@@ -2476,7 +2477,7 @@ TestResult logging_print_results(std::span<const ChildExitStatus> status, const 
         __builtin_unreachable();
 #endif
         YamlLogger l(test, status);
-        l.print();
+        l.print(worker_slices);
         return l.testResult;
     }
 

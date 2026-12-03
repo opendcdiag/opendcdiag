@@ -1089,7 +1089,7 @@ static void wait_for_children(ChildrenList &children, const struct test *test)
             // (child has likely not been able to write results)
             int exit_code = 128 | ret;
 
-            logging_print_results(children.results, test);
+            logging_print_results(children.results, test, children.results.size());
             exit_code = cleanup_global(exit_code, {});
 
             // now exit with the same signal
@@ -1621,9 +1621,17 @@ static void run_one_test_in_parent(ChildrenList &children, const struct test *te
     children.results.emplace_back(ChildExitStatus{ state });
 }
 
-static TestResult run_one_test_once(const struct test *test)
+struct TestAttemptResult
+{
+    TestResult result;
+    int worker_slices;
+};
+
+static TestAttemptResult run_one_test_once(const struct test *test)
 {
     ChildrenList children;
+    // A parent-side result can report an init error or a skip without any worker slices.
+    int worker_slices = 0;
 
     sApp->current_test_count++;
     if (device_features_t missing = (test->compiler_minimum_device | test->minimum_cpu) & ~device_features) {
@@ -1647,10 +1655,12 @@ static TestResult run_one_test_once(const struct test *test)
         children.results.emplace_back(ChildExitStatus{ TestResult::Skipped });
     } else if (test->flags & test_in_parent) {
         run_one_test_in_parent(children, test);
+        worker_slices = 1;
     } else if (test->flags & test_init_in_parent) {
         run_one_test_init_in_parent(children, test);
     } else {
         run_one_test_children(children, test);
+        worker_slices = children.results.size();
     }
 
     // print results and find out if the test failed
@@ -1659,7 +1669,7 @@ static TestResult run_one_test_once(const struct test *test)
         if (result.endtime == MonotonicTimePoint())
             result.endtime = now;
     }
-    TestResult testResult = logging_print_results(children.results, test);
+    TestResult testResult = logging_print_results(children.results, test, worker_slices);
     switch (testResult) {
     case TestResult::Passed:
     case TestResult::Skipped:
@@ -1685,11 +1695,11 @@ static TestResult run_one_test_once(const struct test *test)
         break;
     }
 
-    return testResult;
+    return { testResult, worker_slices };
 }
 
 static void analyze_test_failures(const struct test *test, int fail_count, int attempt_count,
-                                  const PerThreadFailures &per_thread_failures)
+                                  const PerThreadFailures &per_thread_failures, int worker_count)
 {
     logging_printf(LOG_LEVEL_VERBOSE(1), "# Test failed %d out of %d times"
                                          " (%.1f%%)\n", fail_count, attempt_count,
@@ -1708,7 +1718,7 @@ static void analyze_test_failures(const struct test *test, int fail_count, int a
                 all_threads_failed_equally = false;
         }
     }
-    if (all_threads_failed_equally && nfailures == sApp->thread_count) {
+    if (all_threads_failed_equally && worker_count > 1 && nfailures == worker_count) {
         logging_printf(LOG_LEVEL_VERBOSE(1), "# All threads failed equally. This is highly unlikely (SW bug?)\n");
         return;
     }
@@ -1768,15 +1778,19 @@ TestResult run_one_test(const test_cfg_info &test_cfg, PerThreadFailures &per_th
         per_thread_failures.clear();
         per_thread_failures.resize(sApp->thread_count, 0);
     }
-    auto mark_up_per_thread_fail = [&per_thread_failures, &fail_count](int attempt) {
+    int worker_count = 0;
+    auto mark_up_per_thread_fail = [&](int attempt, int worker_slices) {
         ++fail_count;
         if (attempt >= SandstoneApplication::MaxRetestCount)
             return;
+        int attempt_workers = 0;
         for_each_test_thread([&](PerThreadData::Test *data, int thread) {
+            ++attempt_workers;
             using U = PerThreadFailures::value_type;
             if (data->has_failed())
                 per_thread_failures[thread] |= U(1) << attempt;
-        });
+        }, worker_slices);
+        worker_count = std::max(worker_count, attempt_workers);
     };
 
     sApp->current_test_duration = test_duration(test_cfg);
@@ -1829,7 +1843,8 @@ TestResult run_one_test(const test_cfg_info &test_cfg, PerThreadFailures &per_th
         sApp->shmem->current_test_endtime =
                 calculate_wallclock_deadline(sApp->current_test_duration - runtime,
                                              &sApp->current_test_starttime);
-        state = run_one_test_once(test);
+        auto [result, worker_slices] = run_one_test_once(test);
+        state = result;
         runtime += MonotonicTimePoint::clock::now() - sApp->current_test_starttime;
 
         cleanup_internal(test);
@@ -1844,7 +1859,7 @@ TestResult run_one_test(const test_cfg_info &test_cfg, PerThreadFailures &per_th
 
         if (state != TestResult::Passed) {
             // this counts as the first failure regardless of how many fractures we've run
-            mark_up_per_thread_fail(0);
+            mark_up_per_thread_fail(0, worker_slices);
             break;
         }
 
@@ -1883,14 +1898,14 @@ TestResult run_one_test(const test_cfg_info &test_cfg, PerThreadFailures &per_th
             sApp->shmem->current_test_endtime =
                     calculate_wallclock_deadline(sApp->current_test_duration,
                                                  &sApp->current_test_starttime);
-            state = run_one_test_once(test);
+            auto [result, worker_slices] = run_one_test_once(test);
             cleanup_internal(test);
 
-            if (state > TestResult::Passed)
-                mark_up_per_thread_fail(iterations);
+            if (result > TestResult::Passed)
+                mark_up_per_thread_fail(iterations, worker_slices);
         }
 
-        analyze_test_failures(test, fail_count, iterations, per_thread_failures);
+        analyze_test_failures(test, fail_count, iterations, per_thread_failures, worker_count);
         state = TestResult::Failed;
     }
 
