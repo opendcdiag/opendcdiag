@@ -1867,6 +1867,15 @@ TestResult run_one_test(const test_cfg_info &test_cfg, PerThreadFailures &per_th
 
     assert(sApp->retest_count >= 0);
 
+    auto run_attempt = [test](Duration duration) {
+        init_internal(test);
+
+        // Start timing after the attempt setup.
+        sApp->shmem->current_test_endtime =
+                calculate_wallclock_deadline(duration, &sApp->current_test_starttime);
+        return run_one_test_once(test);
+    };
+
     /* First we go to do our -- possibly fractured -- normal run, we'll do retries after */
     for (sApp->shmem->current_iteration_count = 0;; ++sApp->shmem->current_iteration_count) {
 
@@ -1880,13 +1889,7 @@ TestResult run_one_test(const test_cfg_info &test_cfg, PerThreadFailures &per_th
             sApp->frequency_manager->change_uncore_frequency();
 #endif
 
-        init_internal(test);
-
-        // calculate starttime->endtime, reduce the overhead to have better test runtime calculations
-        sApp->shmem->current_test_endtime =
-                calculate_wallclock_deadline(sApp->current_test_duration - runtime,
-                                             &sApp->current_test_starttime);
-        state = run_one_test_once(test);
+        state = run_attempt(sApp->current_test_duration - runtime);
         runtime += MonotonicTimePoint::clock::now() - sApp->current_test_starttime;
 
         cleanup_internal(test);
@@ -1936,11 +1939,7 @@ TestResult run_one_test(const test_cfg_info &test_cfg, PerThreadFailures &per_th
             if (sApp->total_retest_count > 0)
                 --sApp->total_retest_count;
             sApp->shmem->current_iteration_count = -iterations;
-            init_internal(test);
-            sApp->shmem->current_test_endtime =
-                    calculate_wallclock_deadline(sApp->current_test_duration,
-                                                 &sApp->current_test_starttime);
-            state = run_one_test_once(test);
+            state = run_attempt(sApp->current_test_duration);
             cleanup_internal(test);
 
             if (state > TestResult::Passed)
