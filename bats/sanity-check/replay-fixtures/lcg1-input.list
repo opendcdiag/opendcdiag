@@ -1,0 +1,6 @@
+# Copyright 2026 Intel Corporation.
+# SPDX-License-Identifier: Apache-2.0
+# Independent Python hashlib.sha256 fixture: for each name, hash
+# struct.pack('<Q', len(name)) + name.encode() + struct.pack('<Q', 1) + bytes([value]).
+# minstd_rand's first sample from seed 1 is 48271: input uint8 = 143.
+selftest_replay:10 seed=LCG:1 in=9f8bd51fb5bc85cd8a57866dc8007edda713677efed64759a6ce0f8116c5edb9

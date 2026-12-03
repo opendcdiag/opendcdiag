@@ -202,16 +202,6 @@ static inline bool is_ignored(char c) {
     }
 }
 
-static inline bool is_terminator(char c) {
-    switch (c) {
-        case '#':
-        case ':':
-            return true;
-        default:
-            return false;
-    }
-}
-
 enum line_type {
     LT_VALID_TEST,
     LT_TEST_NOT_FOUND,
@@ -223,33 +213,45 @@ static line_type parse_test_list_line(std::string line, SandstoneTestSet *test_s
 {
     std::vector<std::string> tokens;
     auto it = line.begin();
-    while (is_ignored(*it)) ++it;
-    if (*it == '#' || it == line.end()) return LT_EMPTY;
-    for (; ; ++it) {
-        // skip ignored characters before token contents
+    while (it != line.end() && is_ignored(*it)) ++it;
+    if (it == line.end() || *it == '#') return LT_EMPTY;
+    auto name = it;
+    while (it != line.end() && !is_ignored(*it) && *it != ':' && *it != '#') ++it;
+    if (it == name) return LT_SYNTAX_ERROR;
+    tokens.emplace_back(name, it);
+    while (it != line.end() && is_ignored(*it)) ++it;
+    bool duration = it != line.end() && *it == ':';
+    if (duration) ++it;
+    for (;;) {
         while (it != line.end() && is_ignored(*it)) ++it;
-        if (it == line.end()) break;
+        if (it == line.end() || *it == '#') break;
         auto cit = it;
-        /* scroll while it's valid token contents: till end of line, a
-         * terminator, or a space. */
-        while (cit != line.end() && !is_terminator(*cit) && !is_ignored(*cit)) ++cit;
-        auto tend = cit;
-        while (cit != line.end() && is_ignored(*cit)) ++cit;
-        if (cit != line.end() && !is_terminator(*cit)) return LT_SYNTAX_ERROR;
-        tokens.emplace_back(it, tend);
-        if (cit == line.end() || *cit == '#') break;
+        while (cit != line.end() && *cit != '#' && !is_ignored(*cit)) ++cit;
+        tokens.emplace_back(it, cit);
+        if (tokens.size() > 4) return LT_SYNTAX_ERROR;
         it = cit;
     }
-    if (!tokens.size()) __builtin_unreachable();
-    if (tokens.size() > 2) return LT_SYNTAX_ERROR;
+    // A standalone name followed by a bare colon keeps the default duration.
+    duration &= tokens.size() > 1;
+    size_t fields = duration ? 2 : 1;
+    if (tokens.size() != fields && tokens.size() != fields + 2) return LT_SYNTAX_ERROR;
+    if (duration && tokens[1].find_first_of("=:") != std::string::npos)
+        return LT_SYNTAX_ERROR;
+    if (tokens.size() > fields) {
+        auto reference = std::make_shared<SandstoneCrossCheck::ReplayReference>();
+        if (!tokens[fields].starts_with("seed=") || tokens[fields].size() == 5
+                || !tokens[fields + 1].starts_with("in=")
+                || !SandstoneCrossCheck::decode_digest(std::string_view(tokens[fields + 1]).substr(3), reference->input))
+            return LT_SYNTAX_ERROR;
+        reference->seed = tokens[fields].substr(5);
+        ti.replay = std::move(reference);
+    }
     SandstoneTestSet::TestSet set = test_set->lookup(tokens[0].c_str());
     if (!set.size()) return LT_TEST_NOT_FOUND;
     if (set.size() != 1) return LT_SYNTAX_ERROR; /* Artificially do not allow specifying wildcards or groups in the list file. */
     ti.test = set[0];
-    if (tokens.size() == 2) {
-        if (tokens[1].size() && strcasecmp(tokens[1].c_str(), "default") != 0)
-            ti.duration = string_to_millisecs(tokens[1]);
-    }
+    if (duration && strcasecmp(tokens[1].c_str(), "default") != 0)
+        ti.duration = string_to_millisecs(tokens[1]);
     return LT_VALID_TEST;
 }
 

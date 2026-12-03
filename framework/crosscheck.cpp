@@ -152,6 +152,29 @@ void check_output_submission(const OutputSubmission &submission, const void *act
                         "%s", description.c_str());
 }
 
+bool verify_replay_inputs()
+{
+    if (!sApp->shmem->cfg.has_replay)
+        return true;
+    const auto &expected = sApp->shmem->cfg.replay_input_digest;
+    Digest actual;
+    if (!hash_captured_map(sApp->crosscheck_state.inputs, actual.data())) {
+        log_error("Replay input SHA-256 digest error");
+        sApp->main_thread_data()->thread_flags |=
+                uint32_t(PerThreadData::Common::Flag::ReplayActivationRejected);
+        return false;
+    }
+    if (actual == expected)
+        return true;
+    if (sApp->shmem->cfg.ud_on_failure)
+        ud2();
+    logging_mark_thread_failed(-1);
+    log_message_preformatted(-1, LOG_LEVEL_QUIET,
+                             stdprintf("E> Replay input mismatch: expected %s, actual %s",
+                                       format_digest(expected).c_str(), format_digest(actual).c_str()));
+    return false;
+}
+
 VerificationResult verify_outputs()
 {
     const auto &state = sApp->crosscheck_state;

@@ -1214,11 +1214,16 @@ static TestResult run_one_test_inner(struct test *test, bool init_in_aux_thread 
             return TestResult::Skipped;
         }
 
-        sApp->at_run_threads_start(test);
-        sApp->test_phase = TestPhase::Run;
-        run_threads(test);
-        sApp->test_phase = TestPhase::Framework;
-        auto verification = SandstoneCrossCheck::verify_outputs();
+        using SandstoneCrossCheck::VerificationResult;
+        auto verification = VerificationResult::Complete;
+        bool rejected_input = !SandstoneCrossCheck::verify_replay_inputs();
+        if (!rejected_input) {
+            sApp->at_run_threads_start(test);
+            sApp->test_phase = TestPhase::Run;
+            run_threads(test);
+            sApp->test_phase = TestPhase::Framework;
+            verification = SandstoneCrossCheck::verify_outputs();
+        }
 
         if (test->test_cleanup) {
             sApp->test_phase = TestPhase::Cleanup;
@@ -1238,8 +1243,7 @@ static TestResult run_one_test_inner(struct test *test, bool init_in_aux_thread 
         }
 
         sApp->test_tests_finish(test);
-        using SandstoneCrossCheck::VerificationResult;
-        if (verification == VerificationResult::Failed || state == TestResult::Failed)
+        if (rejected_input || verification == VerificationResult::Failed || state == TestResult::Failed)
             return TestResult::Failed;
         if (verification == VerificationResult::Invalid)
             SandstoneCrossCheck::invalid_operation("deferred verification did not complete");
@@ -1576,7 +1580,7 @@ static void run_one_test_children(ChildrenList &children, const struct test *tes
         }
     } else {
         std::string shmemfdstr = stdprintf("%d", sApp->shmemfd);
-        std::string random_seed = random_format_seed();
+        std::string random_seed = sApp->active_replay ? sApp->active_replay->seed : random_format_seed();
         std::vector<const char *> common_args = { shmemfdstr.c_str(), test->id, random_seed.c_str() };
         save_test_knob_args(common_args, test->id);
         common_args.push_back(nullptr);
@@ -1644,7 +1648,8 @@ static TestResult run_one_test_once(const struct test *test)
 
     // Reset before launching children, including attempts that fail before child setup.
     for_each_main_thread([](PerThreadData::Main *data, int) {
-        data->thread_flags &= ~uint32_t(PerThreadData::Common::Flag::CrossCheckNoMajority);
+        using Flag = PerThreadData::Common::Flag;
+        data->thread_flags &= ~(Flag::CrossCheckNoMajority | Flag::ReplayActivationRejected);
     });
 
     sApp->current_test_count++;
@@ -1677,11 +1682,28 @@ static TestResult run_one_test_once(const struct test *test)
 
     // print results and find out if the test failed
     MonotonicTimePoint now = MonotonicTimePoint::clock::now();
-    for (ChildExitStatus &result : children.results) {
+    bool replay_activation_rejected = false;
+    for (size_t child = 0; child < children.results.size(); ++child) {
+        ChildExitStatus &result = children.results[child];
+        if (sApp->shmem->cfg.has_replay
+                && (sApp->main_thread_data(int(child))->thread_flags
+                    & PerThreadData::Common::Flag::ReplayActivationRejected)) {
+            replay_activation_rejected = true;
+            if (sApp->current_fork_mode() == SandstoneApplication::ForkMode::exec_each_test
+                    && result.result == TestResult::OperatingSystemError
+                    && (result.extra == EX_DATAERR || result.extra == EX_UNAVAILABLE)) {
+                logging_printf(LOG_LEVEL_QUIET, "%s\n", result.extra == EX_DATAERR
+                               ? "Replay child seed/reference activation error"
+                               : "Replay child hashing error: OpenSSL runtime initialization failed");
+                exit(cleanup_global(EX_DATAERR, {}));
+            }
+        }
         if (result.endtime == MonotonicTimePoint())
             result.endtime = now;
     }
     TestResult testResult = logging_print_results(children.results, test);
+    if (replay_activation_rejected)
+        exit(cleanup_global(EX_DATAERR, {}));
     switch (testResult) {
     case TestResult::Passed:
     case TestResult::Skipped:
@@ -1779,8 +1801,17 @@ static ShortDuration test_duration(const test_cfg_info &test_cfg)
     return target_duration;
 }
 
-TestResult run_one_test(const test_cfg_info &test_cfg, PerThreadFailures &per_thread_failures)
+TestResult run_one_test(const test_cfg_info &test_cfg, PerThreadFailures &per_thread_failures, bool ssl_ready)
 {
+    sApp->active_replay = test_cfg.replay;
+    sApp->shmem->cfg.has_replay = bool(test_cfg.replay);
+    if (test_cfg.replay)
+        sApp->shmem->cfg.replay_input_digest = test_cfg.replay->input;
+    auto reset_replay = scopeExit([] {
+        sApp->active_replay.reset();
+        sApp->shmem->cfg.has_replay = false;
+        sApp->shmem->cfg.replay_input_digest = {};
+    });
     const struct test *test = test_cfg.test;
     TestResult state = TestResult::Skipped;
     int fail_count = 0;
@@ -1867,7 +1898,22 @@ TestResult run_one_test(const test_cfg_info &test_cfg, PerThreadFailures &per_th
 
     assert(sApp->retest_count >= 0);
 
-    auto run_attempt = [test](Duration duration) {
+    auto run_attempt = [test, ssl_ready](Duration duration) {
+        if (sApp->active_replay) {
+            auto result = random_load_seed_checked(sApp->active_replay->seed);
+            if (result != RandomSeedResult::Success) {
+                logging_printf(LOG_LEVEL_QUIET, "Replay seed error: %s engine/state '%s'\n",
+                               result == RandomSeedResult::Unavailable ? "unavailable" : "invalid",
+                               sApp->active_replay->seed.c_str());
+                exit(cleanup_global(EX_DATAERR, {}));
+            }
+            if (!ssl_ready) {
+                logging_printf(LOG_LEVEL_QUIET, "Replay hashing error: %s\n", SANDSTONE_SSL_BUILD
+                               ? "OpenSSL runtime initialization failed" : "SSL support disabled at build time");
+                exit(cleanup_global(EX_DATAERR, {}));
+            }
+            random_restore_seed();
+        }
         init_internal(test);
 
         // Start timing after the attempt setup.
@@ -1914,7 +1960,8 @@ TestResult run_one_test(const test_cfg_info &test_cfg, PerThreadFailures &per_th
             goto out;
 
         // Advance the random seed.
-        random_advance_seed();
+        if (!sApp->active_replay)
+            random_advance_seed();
     }
 
     /* now we process retries */
