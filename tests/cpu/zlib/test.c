@@ -22,6 +22,8 @@
 #include <string.h>
 #include <unistd.h>
 #include <stdint.h>
+#include <inttypes.h>
+#include <limits.h>
 
 #include <sandstone.h>
 
@@ -58,32 +60,34 @@ static void zcheck(size_t bufsz, uint8_t * buf, int level)
 {
     int status;
     uint8_t *out, *back;
-    size_t csize;
+    size_t csize, outsz;
     z_stream strm;
 
-    out = malloc(bufsz * 2);
-    back = malloc(bufsz);
     memset(&strm, 0, sizeof(strm));
 
     status = deflateInit2(&strm, level, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY);
     if (status != Z_OK)
         print_zlib_error("deflateInit2", status);
 
+    outsz = deflateBound(&strm, bufsz);
+    out = malloc(outsz);
+    back = malloc(bufsz);
+
     strm.next_in = buf;
     strm.avail_in = bufsz;
     strm.next_out = out;
-    strm.avail_out = bufsz * 2;
+    strm.avail_out = outsz;
 
     do {
         status = deflate(&strm, Z_FINISH);
-        if (status == Z_STREAM_ERROR || status == Z_BUF_ERROR) {
+        if (status != Z_OK && status != Z_STREAM_END) {
             print_zlib_error("deflate", status);
         }
     } while (status != Z_STREAM_END);
 
     deflateEnd(&strm);
 
-    csize = (bufsz * 2) - strm.avail_out;
+    csize = outsz - strm.avail_out;
 
     memset(&strm, 0, sizeof(strm));
 
@@ -103,14 +107,16 @@ static void zcheck(size_t bufsz, uint8_t * buf, int level)
 
     do {
         status = inflate(&strm, Z_FINISH);
-        if (status == Z_NEED_DICT || status == Z_DATA_ERROR ||
-            status == Z_MEM_ERROR || status == Z_STREAM_ERROR) {
+        if (status != Z_OK && status != Z_STREAM_END) {
             print_zlib_error("inflate", status);
         }
     } while (status != Z_STREAM_END);
 
+    size_t backsz = strm.total_out;
     inflateEnd(&strm);
 
+    if (backsz != bufsz)
+        report_fail_msg("Decompressed length mismatch: got %zu, expected %zu", backsz, bufsz);
     memcmp_or_fail(back, buf, bufsz, "decompressed data");
 
     free(back);
@@ -123,9 +129,16 @@ static int zlib_init_common(struct test *test, int level)
     if (level < 0)
         level = get_testspecific_knob_value_int(test, "level", -level);
 
+    uint64_t maxbuffersize = get_testspecific_knob_value_uint(test, "maxbuffersize", BUF_MAX);
+    // Keep source sizes and deflateBound() within zlib's uInt buffer extents.
+    if (maxbuffersize == 0 || maxbuffersize > UINT_MAX / 2 - 4096) {
+        log_skip(TestResourceIssueSkipCategory, "Invalid maxbuffersize: %" PRIu64, maxbuffersize);
+        return EXIT_SKIP;
+    }
+
     struct zlib_parameters p = {
         .level = level,
-        .maxbuffersize = get_testspecific_knob_value_uint(test, "maxbuffersize", BUF_MAX)
+        .maxbuffersize = maxbuffersize
     };
     static_assert(sizeof(p) == sizeof(test->data),
         "Internal assumption broken: change me to allocate memory instead");
@@ -181,7 +194,7 @@ static int zlib_aaa_run(struct test *test, int cpu)
         buf = malloc(p.maxbuffersize);
         memset(buf, 'a', p.maxbuffersize);
 
-        zcheck(BUF_MAX, buf, p.level);
+        zcheck(p.maxbuffersize, buf, p.level);
 
         free(buf);
     }
@@ -214,7 +227,7 @@ DECLARE_TEST(zlib, "Zlib compression test -  Zlib compression and decompression 
         .fracture_loop_count = 3,
 END_DECLARE_TEST
 
-DECLARE_TEST(zlib9, "Zlib compression test -  Zlib compression and decompression with random data (level 9)")
+DECLARE_TEST(zlib9, "Zlib compression test -  Zlib compression and decompression with random data (level 6)")
         .quality_level = TEST_QUALITY_PROD,
         .test_init = zlib9_init,
         .test_run = zlib_run_common,
