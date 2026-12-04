@@ -390,84 +390,10 @@ static device_features_t detect_features(accfg_device* device)
 
     accfg_op_cap op_cap = {};
     if (accfg_device_get_op_cap(device, &op_cap) == 0) {
-        if (dev_type == ACCFG_DEVICE_DSA) {
-            if (has_opcode(op_cap, IDXD_OPCODE_NOOP))
-                features |= device_feature_dsa_op_noop;
-            if (has_opcode(op_cap, IDXD_OPCODE_BATCH))
-                features |= device_feature_dsa_op_batch;
-            if (has_opcode(op_cap, IDXD_OPCODE_DRAIN))
-                features |= device_feature_dsa_op_drain;
-            if (has_opcode(op_cap, IDXD_OPCODE_MEMMOVE))
-                features |= device_feature_op_memmove;
-            if (has_opcode(op_cap, IDXD_OPCODE_FILL))
-                features |= device_feature_op_fill;
-            if (has_opcode(op_cap, IDXD_OPCODE_COMPARE))
-                features |= device_feature_op_compare;
-            if (has_opcode(op_cap, IDXD_OPCODE_COMPARE_PAT))
-                features |= device_feature_op_compare_pat;
-            if (has_opcode(op_cap, IDXD_OPCODE_CRC_GEN))
-                features |= device_feature_op_crc_gen;
-            if (has_opcode(op_cap, IDXD_OPCODE_COPY_WITH_CRC_GEN))
-                features |= device_feature_op_copy_with_crc_gen;
-            if (has_opcode(op_cap, IDXD_OPCODE_DIF_CHECK))
-                features |= device_feature_op_dif_check;
-            if (has_opcode(op_cap, IDXD_OPCODE_DIF_INSERT))
-                features |= device_feature_op_dif_insert;
-            if (has_opcode(op_cap, IDXD_OPCODE_DIF_STRIP))
-                features |= device_feature_op_dif_strip;
-            if (has_opcode(op_cap, IDXD_OPCODE_DIF_UPDATE))
-                features |= device_feature_op_dif_update;
-            if (has_opcode(op_cap, IDXD_OPCODE_CACHE_FLUSH))
-                features |= device_feature_op_cache_flush;
-            if (has_opcode(op_cap, IDXD_OPCODE_DUAL_CAST))
-                features |= device_feature_op_dual_cast;
-            if (has_opcode(op_cap, IDXD_OPCODE_CREATE_DELTA_REC))
-                features |= device_feature_op_create_delta;
-            if (has_opcode(op_cap, IDXD_OPCODE_APPLY_DELTA_REC))
-                features |= device_feature_op_apply_delta;
-            if (has_opcode(op_cap, IDXD_OPCODE_TYPE_CONV))
-                features |= device_feature_op_type_conv;
-            if (has_opcode(op_cap, IDXD_OPCODE_REDUCE))
-                features |= device_feature_op_reduce;
-            if (has_opcode(op_cap, IDXD_OPCODE_REDUCE_DUALCAST))
-                features |= device_feature_op_reduce_dualcast;
-            if (has_opcode(op_cap, IDXD_OPCODE_GATHER_REDUCE))
-                features |= device_feature_op_gather_reduce;
-            if (has_opcode(op_cap, IDXD_OPCODE_GATHER_COPY))
-                features |= device_feature_op_gather_copy;
-            if (has_opcode(op_cap, IDXD_OPCODE_SCATTER_COPY))
-                features |= device_feature_op_scatter_copy;
-            if (has_opcode(op_cap, IDXD_OPCODE_SCATTER_FILL))
-                features |= device_feature_op_scatter_fill;
-            if (has_opcode(op_cap, IDXD_OPCODE_XLAT_FETCH))
-                features |= device_feature_dsa_op_xlat_fetch;
-        } else if (dev_type == ACCFG_DEVICE_IAX) {
-            if (has_opcode(op_cap, IDXD_OPCODE_NOOP))
-                features |= device_feature_iax_op_noop;
-            if (has_opcode(op_cap, IDXD_OPCODE_BATCH))
-                features |= device_feature_iax_op_batch;
-            if (has_opcode(op_cap, IDXD_OPCODE_DRAIN))
-                features |= device_feature_iax_op_drain;
-            if (has_opcode(op_cap, IDXD_OPCODE_XLAT_FETCH))
-                features |= device_feature_iax_op_xlat_fetch;
-            if (has_opcode(op_cap, IDXD_OPCODE_CRC64))
-                features |= device_feature_op_crc64;
-            if (has_opcode(op_cap, IDXD_OPCODE_SCAN))
-                features |= device_feature_op_scan;
-            if (has_opcode(op_cap, IDXD_OPCODE_EXTRACT))
-                features |= device_feature_op_extract;
-            if (has_opcode(op_cap, IDXD_OPCODE_SELECT))
-                features |= device_feature_op_select;
-            if (has_opcode(op_cap, IDXD_OPCODE_EXPAND))
-                features |= device_feature_op_expand;
-            if (has_opcode(op_cap, IDXD_OPCODE_COMPRESS))
-                features |= device_feature_op_compress;
-            if (has_opcode(op_cap, IDXD_OPCODE_DECOMPRESS))
-                features |= device_feature_op_decompress;
-            if (has_opcode(op_cap, IDXD_OPCODE_DECRYPT))
-                features |= device_feature_op_decrypt;
-            if (has_opcode(op_cap, IDXD_OPCODE_ENCRYPT))
-                features |= device_feature_op_encrypt;
+        for (const auto& entry : feature_to_opcode_map) {
+            if ((entry.dev_type == dev_type) && has_opcode(op_cap, entry.opcode)) {
+                features |= entry.feature;
+            }
         }
     }
 

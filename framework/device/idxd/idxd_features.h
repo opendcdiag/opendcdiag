@@ -10,24 +10,86 @@
 
 #include <accel-config/libaccel_config.h>
 
+#ifdef __cplusplus
+// for enum underlying value in C++ (std::to_underlying())
+#include <utility>
+#endif
+
+enum idxd_features_e {
+    idxd_feature_dsa,
+    idxd_feature_iax,
+
+    idxd_feature_dsa_v1,
+    idxd_feature_dsa_v2,
+    idxd_feature_dsa_v3,
+    idxd_feature_iax_v1,
+    idxd_feature_iax_v2,
+    idxd_feature_iax_v3,
+
+    idxd_feature_dsa_op_noop,
+    idxd_feature_dsa_op_batch,
+    idxd_feature_dsa_op_drain,
+    idxd_feature_dsa_op_xlat_fetch,
+
+    idxd_feature_op_memmove,
+    idxd_feature_op_fill,
+    idxd_feature_op_compare,
+    idxd_feature_op_compare_pat,
+    idxd_feature_op_crc_gen,
+    idxd_feature_op_copy_with_crc_gen,
+    idxd_feature_op_dif_check,
+    idxd_feature_op_dif_insert,
+    idxd_feature_op_dif_strip,
+    idxd_feature_op_dif_update,
+    idxd_feature_op_cache_flush,
+    idxd_feature_op_dual_cast,
+    idxd_feature_op_create_delta,
+    idxd_feature_op_apply_delta,
+    idxd_feature_op_type_conv,
+    idxd_feature_op_reduce,
+    idxd_feature_op_reduce_dualcast,
+    idxd_feature_op_gather_reduce,
+    idxd_feature_op_gather_copy,
+    idxd_feature_op_scatter_copy,
+    idxd_feature_op_scatter_fill,
+
+    idxd_feature_iax_op_noop,
+    idxd_feature_iax_op_batch,
+    idxd_feature_iax_op_drain,
+    idxd_feature_iax_op_xlat_fetch,
+
+    idxd_feature_op_crc64,
+    idxd_feature_op_scan,
+    idxd_feature_op_extract,
+    idxd_feature_op_select,
+    idxd_feature_op_expand,
+    idxd_feature_op_compress,
+    idxd_feature_op_decompress,
+    idxd_feature_op_decrypt,
+    idxd_feature_op_encrypt,
+
+    // Total number of features defined
+    idxd_feature_size
+};
 typedef unsigned __int128 device_features_t;
-#define IDXD_FEATURE_CONSTANT(bit) (((device_features_t) 1) << (bit))
+static_assert(((unsigned) idxd_feature_size) <= 128, "Too many idxd features defined");
+
+#define IDXD_FEATURE_CONSTANT(id) (((device_features_t) 1) << (id))
+#define IDXD_FEATURE_BIT(feature) IDXD_FEATURE_CONSTANT((unsigned) idxd_feature_ ## feature)
 
 // Generic type-presence bits indicate that at least one device of that family
 // exists in the system.
-#define device_feature_dsa      IDXD_FEATURE_CONSTANT(0)
-#define device_feature_iax      IDXD_FEATURE_CONSTANT(1)
+#define device_feature_dsa                  IDXD_FEATURE_BIT(dsa)
+#define device_feature_iax                  IDXD_FEATURE_BIT(iax)
 
 // Type-specific version bits avoid false positives on mixed systems such as
 // DSA V1 plus IAX V2.
-#define device_feature_dsa_v1   IDXD_FEATURE_CONSTANT(2)
-#define device_feature_dsa_v2   IDXD_FEATURE_CONSTANT(3)
-#define device_feature_dsa_v3   IDXD_FEATURE_CONSTANT(4)
-#define device_feature_iax_v1   IDXD_FEATURE_CONSTANT(5)
-#define device_feature_iax_v2   IDXD_FEATURE_CONSTANT(6)
-#define device_feature_iax_v3   IDXD_FEATURE_CONSTANT(7)
-
-#define IDXD_TYPE_FEATURES_END 7
+#define device_feature_dsa_v1               IDXD_FEATURE_BIT(dsa_v1)
+#define device_feature_dsa_v2               IDXD_FEATURE_BIT(dsa_v2)
+#define device_feature_dsa_v3               IDXD_FEATURE_BIT(dsa_v3)
+#define device_feature_iax_v1               IDXD_FEATURE_BIT(iax_v1)
+#define device_feature_iax_v2               IDXD_FEATURE_BIT(iax_v2)
+#define device_feature_iax_v3               IDXD_FEATURE_BIT(iax_v3)
 
 // Operation capability bits from accfg_device_get_op_cap().
 // They indicate that at least one visible accelerator reports support
@@ -35,56 +97,50 @@ typedef unsigned __int128 device_features_t;
 // they may have different support levels.
 
 // DSA common operations
-#define device_feature_dsa_op_noop          IDXD_FEATURE_CONSTANT(8)
-#define device_feature_dsa_op_batch         IDXD_FEATURE_CONSTANT(9)
-#define device_feature_dsa_op_drain         IDXD_FEATURE_CONSTANT(10)
-#define device_feature_dsa_op_xlat_fetch    IDXD_FEATURE_CONSTANT(11)
+#define device_feature_dsa_op_noop          IDXD_FEATURE_BIT(dsa_op_noop)
+#define device_feature_dsa_op_batch         IDXD_FEATURE_BIT(dsa_op_batch)
+#define device_feature_dsa_op_drain         IDXD_FEATURE_BIT(dsa_op_drain)
+#define device_feature_dsa_op_xlat_fetch    IDXD_FEATURE_BIT(dsa_op_xlat_fetch)
 
 // DSA-specific operations
-#define device_feature_op_memmove           IDXD_FEATURE_CONSTANT(12)
-#define device_feature_op_fill              IDXD_FEATURE_CONSTANT(13)
-#define device_feature_op_compare           IDXD_FEATURE_CONSTANT(14)
-#define device_feature_op_compare_pat       IDXD_FEATURE_CONSTANT(15)
-#define device_feature_op_crc_gen           IDXD_FEATURE_CONSTANT(16)
-#define device_feature_op_copy_with_crc_gen IDXD_FEATURE_CONSTANT(17)
-#define device_feature_op_dif_check         IDXD_FEATURE_CONSTANT(18)
-#define device_feature_op_dif_insert        IDXD_FEATURE_CONSTANT(19)
-#define device_feature_op_dif_strip         IDXD_FEATURE_CONSTANT(20)
-#define device_feature_op_dif_update        IDXD_FEATURE_CONSTANT(21)
-#define device_feature_op_cache_flush       IDXD_FEATURE_CONSTANT(22)
-#define device_feature_op_dual_cast         IDXD_FEATURE_CONSTANT(23)
-#define device_feature_op_create_delta      IDXD_FEATURE_CONSTANT(24)
-#define device_feature_op_apply_delta       IDXD_FEATURE_CONSTANT(25)
-#define device_feature_op_type_conv         IDXD_FEATURE_CONSTANT(26)
-#define device_feature_op_reduce            IDXD_FEATURE_CONSTANT(27)
-#define device_feature_op_reduce_dualcast   IDXD_FEATURE_CONSTANT(28)
-#define device_feature_op_gather_reduce     IDXD_FEATURE_CONSTANT(29)
-#define device_feature_op_gather_copy       IDXD_FEATURE_CONSTANT(30)
-#define device_feature_op_scatter_copy      IDXD_FEATURE_CONSTANT(31)
-#define device_feature_op_scatter_fill      IDXD_FEATURE_CONSTANT(32)
-
-#define IDXD_DSA_FEATURES_END 32
+#define device_feature_op_memmove           IDXD_FEATURE_BIT(op_memmove)
+#define device_feature_op_fill              IDXD_FEATURE_BIT(op_fill)
+#define device_feature_op_compare           IDXD_FEATURE_BIT(op_compare)
+#define device_feature_op_compare_pat       IDXD_FEATURE_BIT(op_compare_pat)
+#define device_feature_op_crc_gen           IDXD_FEATURE_BIT(op_crc_gen)
+#define device_feature_op_copy_with_crc_gen IDXD_FEATURE_BIT(op_copy_with_crc_gen)
+#define device_feature_op_dif_check         IDXD_FEATURE_BIT(op_dif_check)
+#define device_feature_op_dif_insert        IDXD_FEATURE_BIT(op_dif_insert)
+#define device_feature_op_dif_strip         IDXD_FEATURE_BIT(op_dif_strip)
+#define device_feature_op_dif_update        IDXD_FEATURE_BIT(op_dif_update)
+#define device_feature_op_cache_flush       IDXD_FEATURE_BIT(op_cache_flush)
+#define device_feature_op_dual_cast         IDXD_FEATURE_BIT(op_dual_cast)
+#define device_feature_op_create_delta      IDXD_FEATURE_BIT(op_create_delta)
+#define device_feature_op_apply_delta       IDXD_FEATURE_BIT(op_apply_delta)
+#define device_feature_op_type_conv         IDXD_FEATURE_BIT(op_type_conv)
+#define device_feature_op_reduce            IDXD_FEATURE_BIT(op_reduce)
+#define device_feature_op_reduce_dualcast   IDXD_FEATURE_BIT(op_reduce_dualcast)
+#define device_feature_op_gather_reduce     IDXD_FEATURE_BIT(op_gather_reduce)
+#define device_feature_op_gather_copy       IDXD_FEATURE_BIT(op_gather_copy)
+#define device_feature_op_scatter_copy      IDXD_FEATURE_BIT(op_scatter_copy)
+#define device_feature_op_scatter_fill      IDXD_FEATURE_BIT(op_scatter_fill)
 
 // IAX common operations
-#define device_feature_iax_op_noop          IDXD_FEATURE_CONSTANT(33)
-#define device_feature_iax_op_batch         IDXD_FEATURE_CONSTANT(34)
-#define device_feature_iax_op_drain         IDXD_FEATURE_CONSTANT(35)
-#define device_feature_iax_op_xlat_fetch    IDXD_FEATURE_CONSTANT(36)
+#define device_feature_iax_op_noop          IDXD_FEATURE_BIT(iax_op_noop)
+#define device_feature_iax_op_batch         IDXD_FEATURE_BIT(iax_op_batch)
+#define device_feature_iax_op_drain         IDXD_FEATURE_BIT(iax_op_drain)
+#define device_feature_iax_op_xlat_fetch    IDXD_FEATURE_BIT(iax_op_xlat_fetch)
 
 // IAX-specific operations
-#define device_feature_op_crc64             IDXD_FEATURE_CONSTANT(37)
-#define device_feature_op_scan              IDXD_FEATURE_CONSTANT(38)
-#define device_feature_op_extract           IDXD_FEATURE_CONSTANT(39)
-#define device_feature_op_select            IDXD_FEATURE_CONSTANT(40)
-#define device_feature_op_expand            IDXD_FEATURE_CONSTANT(41)
-#define device_feature_op_compress          IDXD_FEATURE_CONSTANT(42)
-#define device_feature_op_decompress        IDXD_FEATURE_CONSTANT(43)
-#define device_feature_op_decrypt           IDXD_FEATURE_CONSTANT(44)
-#define device_feature_op_encrypt           IDXD_FEATURE_CONSTANT(45)
-
-#define IDXD_IAX_FEATURES_END 45
-
-#define IDXD_FEATURE_SIZE  46
+#define device_feature_op_crc64             IDXD_FEATURE_BIT(op_crc64)
+#define device_feature_op_scan              IDXD_FEATURE_BIT(op_scan)
+#define device_feature_op_extract           IDXD_FEATURE_BIT(op_extract)
+#define device_feature_op_select            IDXD_FEATURE_BIT(op_select)
+#define device_feature_op_expand            IDXD_FEATURE_BIT(op_expand)
+#define device_feature_op_compress          IDXD_FEATURE_BIT(op_compress)
+#define device_feature_op_decompress        IDXD_FEATURE_BIT(op_decompress)
+#define device_feature_op_decrypt           IDXD_FEATURE_BIT(op_decrypt)
+#define device_feature_op_encrypt           IDXD_FEATURE_BIT(op_encrypt)
 
 #define IDXD_OPCODE_NOOP              0x00
 #define IDXD_OPCODE_BATCH             0x01
@@ -122,34 +178,93 @@ typedef unsigned __int128 device_features_t;
 #define IDXD_OPCODE_EXPAND            0x56
 
 #ifdef __cplusplus
-static constexpr device_features_t idxd_dev_type_features_mask =
-    (device_features_t{1} << (IDXD_TYPE_FEATURES_END + 1)) - 1;
-static constexpr device_features_t idxd_all_features_mask =
-    (device_features_t{1} << IDXD_FEATURE_SIZE) - 1;
-static constexpr device_features_t idxd_dsa_operation_features_mask =
-    ((device_features_t{1} << (IDXD_DSA_FEATURES_END + 1)) - 1) & ~idxd_dev_type_features_mask;
-static constexpr device_features_t idxd_iax_operation_features_mask =
-    idxd_all_features_mask & ~((device_features_t{1} << (IDXD_DSA_FEATURES_END + 1)) - 1);
+constexpr size_t IDXD_FEATURE_SIZE = std::to_underlying(idxd_feature_size);
+
+#define IDXD_FEATURES_MASK(first, last) \
+    (((~device_features_t{0}) >> (sizeof(device_features_t) * 8 - 1 - std::to_underlying(idxd_feature_ ## last))) & \
+     ((~device_features_t{0}) << std::to_underlying(idxd_feature_ ## first)))
+
+// ranges of features in the categories must be contiguous
+constexpr device_features_t idxd_dev_type_features_mask = IDXD_FEATURES_MASK(dsa, iax_v3);
+constexpr device_features_t idxd_dsa_operation_features_mask = IDXD_FEATURES_MASK(dsa_op_noop, op_scatter_fill);
+constexpr device_features_t idxd_iax_operation_features_mask = IDXD_FEATURES_MASK(iax_op_noop, op_encrypt);
+#undef IDXD_FEATURES_MASK
+
+constexpr device_features_t idxd_all_features_mask =
+    idxd_dev_type_features_mask | idxd_dsa_operation_features_mask | idxd_iax_operation_features_mask;
 
 static constexpr const char* features_names[IDXD_FEATURE_SIZE] = {
-    "dsa", "iax",
-    "dsa_v1", "dsa_v2", "dsa_v3",
-    "iax_v1", "iax_v2", "iax_v3",
-    "dsa_op_noop", "dsa_op_batch", "dsa_op_drain", "dsa_op_xlat_fetch",
-    "op_memmove", "op_fill", "op_compare", "op_compare_pat",
-    "op_crc_gen", "op_copy_with_crc_gen", "op_dif_check", "op_dif_insert",
-    "op_dif_strip", "op_dif_update", "op_cache_flush",
-    "op_dual_cast", "op_create_delta", "op_apply_delta",
-    "op_type_conv", "op_reduce", "op_reduce_dualcast", "op_gather_reduce",
-    "op_gather_copy", "op_scatter_copy", "op_scatter_fill",
-    "iax_op_noop", "iax_op_batch", "iax_op_drain", "iax_op_xlat_fetch",
-    "op_crc64", "op_scan", "op_extract", "op_select", "op_expand",
-    "op_compress", "op_decompress", "op_decrypt", "op_encrypt",
+    // the list here must be in order and start from 0 to not hit
+    // "non-trivial designated initializers" compiler issue
+    #define IDXD_FEATURE_NAME(x) [std::to_underlying(idxd_feature_ ## x)] = #x
+    IDXD_FEATURE_NAME(dsa),
+    IDXD_FEATURE_NAME(iax),
+
+    IDXD_FEATURE_NAME(dsa_v1),
+    IDXD_FEATURE_NAME(dsa_v2),
+    IDXD_FEATURE_NAME(dsa_v3),
+    IDXD_FEATURE_NAME(iax_v1),
+    IDXD_FEATURE_NAME(iax_v2),
+    IDXD_FEATURE_NAME(iax_v3),
+
+    IDXD_FEATURE_NAME(dsa_op_noop),
+    IDXD_FEATURE_NAME(dsa_op_batch),
+    IDXD_FEATURE_NAME(dsa_op_drain),
+    IDXD_FEATURE_NAME(dsa_op_xlat_fetch),
+    IDXD_FEATURE_NAME(op_memmove),
+    IDXD_FEATURE_NAME(op_fill),
+    IDXD_FEATURE_NAME(op_compare),
+    IDXD_FEATURE_NAME(op_compare_pat),
+    IDXD_FEATURE_NAME(op_crc_gen),
+    IDXD_FEATURE_NAME(op_copy_with_crc_gen),
+    IDXD_FEATURE_NAME(op_dif_check),
+    IDXD_FEATURE_NAME(op_dif_insert),
+    IDXD_FEATURE_NAME(op_dif_strip),
+    IDXD_FEATURE_NAME(op_dif_update),
+    IDXD_FEATURE_NAME(op_cache_flush),
+    IDXD_FEATURE_NAME(op_dual_cast),
+    IDXD_FEATURE_NAME(op_create_delta),
+    IDXD_FEATURE_NAME(op_apply_delta),
+    IDXD_FEATURE_NAME(op_type_conv),
+    IDXD_FEATURE_NAME(op_reduce),
+    IDXD_FEATURE_NAME(op_reduce_dualcast),
+    IDXD_FEATURE_NAME(op_gather_reduce),
+    IDXD_FEATURE_NAME(op_gather_copy),
+    IDXD_FEATURE_NAME(op_scatter_copy),
+    IDXD_FEATURE_NAME(op_scatter_fill),
+
+    IDXD_FEATURE_NAME(iax_op_noop),
+    IDXD_FEATURE_NAME(iax_op_batch),
+    IDXD_FEATURE_NAME(iax_op_drain),
+    IDXD_FEATURE_NAME(iax_op_xlat_fetch),
+    IDXD_FEATURE_NAME(op_crc64),
+    IDXD_FEATURE_NAME(op_scan),
+    IDXD_FEATURE_NAME(op_extract),
+    IDXD_FEATURE_NAME(op_select),
+    IDXD_FEATURE_NAME(op_expand),
+    IDXD_FEATURE_NAME(op_compress),
+    IDXD_FEATURE_NAME(op_decompress),
+    IDXD_FEATURE_NAME(op_decrypt),
+    IDXD_FEATURE_NAME(op_encrypt),
+    #undef IDXD_FEATURE_NAME
 };
+
+consteval device_features_t idxd_check_features_names() {
+    for (size_t i = 0; i < IDXD_FEATURE_SIZE; i++) {
+        device_features_t feature = device_features_t{1} << i;
+        if ((!(idxd_all_features_mask & feature)) ^ (!features_names[i])) {
+            return feature;
+        }
+    }
+    return device_features_t{0};
+}
+// check if the enum values, features mask and feature names are properly defined
+static_assert(idxd_check_features_names() == device_features_t{0},
+    "Feature masks or feature names are not properly defined");
 
 // NOOP, BATCH, DRAIN and XLAT_FETCH exist in both opcode namespaces, so each entry
 // records the family it was detected on.
-static constexpr struct { device_features_t feature; unsigned opcode; accfg_device_type dev_type; }
+static constexpr const struct { device_features_t feature; unsigned opcode; accfg_device_type dev_type; }
 feature_to_opcode_map[] = {
     { device_feature_dsa_op_noop,           IDXD_OPCODE_NOOP,               ACCFG_DEVICE_DSA },
     { device_feature_iax_op_noop,           IDXD_OPCODE_NOOP,               ACCFG_DEVICE_IAX },
@@ -192,6 +307,32 @@ feature_to_opcode_map[] = {
     { device_feature_op_decrypt,            IDXD_OPCODE_DECRYPT,            ACCFG_DEVICE_IAX },
     { device_feature_op_encrypt,            IDXD_OPCODE_ENCRYPT,            ACCFG_DEVICE_IAX },
 };
+
+template<accfg_device_type dev_type, device_features_t features>
+consteval device_features_t idxd_check_features_opcodes() {
+    device_features_t opcodes[256] = {};
+    for (const auto& entry : feature_to_opcode_map) {
+        if (entry.dev_type == dev_type) {
+            if (opcodes[entry.opcode] != 0) {
+                return opcodes[entry.opcode];
+            }
+            opcodes[entry.opcode] = entry.feature;
+        }
+    }
+    device_features_t missing = features;
+    for (auto feature : opcodes) {
+        if ((feature != 0) && (!(features & feature))) {
+            return feature;
+        }
+        missing &= (~feature);
+    }
+    return missing;
+}
+static_assert(idxd_check_features_opcodes<ACCFG_DEVICE_DSA, idxd_dsa_operation_features_mask>() == device_features_t{ 0 },
+    "incorrect mapping for DSA features");
+static_assert(idxd_check_features_opcodes<ACCFG_DEVICE_IAX, idxd_iax_operation_features_mask>() == device_features_t{ 0 },
+    "incorrect mapping for IAX features");
+
 #endif
 
 // Further features can describe additional capabilities or type-specific ones.
