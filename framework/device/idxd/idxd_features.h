@@ -41,6 +41,7 @@ enum idxd_features_e {
     idxd_feature_op_dif_insert,
     idxd_feature_op_dif_strip,
     idxd_feature_op_dif_update,
+    idxd_feature_op_dix_gen,
     idxd_feature_op_cache_flush,
     idxd_feature_op_dual_cast,
     idxd_feature_op_create_delta,
@@ -113,6 +114,7 @@ static_assert(((unsigned) idxd_feature_size) <= 128, "Too many idxd features def
 #define device_feature_op_dif_insert        IDXD_FEATURE_BIT(op_dif_insert)
 #define device_feature_op_dif_strip         IDXD_FEATURE_BIT(op_dif_strip)
 #define device_feature_op_dif_update        IDXD_FEATURE_BIT(op_dif_update)
+#define device_feature_op_dix_gen           IDXD_FEATURE_BIT(op_dix_gen)
 #define device_feature_op_cache_flush       IDXD_FEATURE_BIT(op_cache_flush)
 #define device_feature_op_dual_cast         IDXD_FEATURE_BIT(op_dual_cast)
 #define device_feature_op_create_delta      IDXD_FEATURE_BIT(op_create_delta)
@@ -159,6 +161,7 @@ static_assert(((unsigned) idxd_feature_size) <= 128, "Too many idxd features def
 #define IDXD_OPCODE_DIF_INSERT        0x13
 #define IDXD_OPCODE_DIF_STRIP         0x14
 #define IDXD_OPCODE_DIF_UPDATE        0x15
+#define IDXD_OPCODE_DIX_GEN           0x17
 #define IDXD_OPCODE_TYPE_CONV         0x18
 #define IDXD_OPCODE_REDUCE            0x19
 #define IDXD_OPCODE_REDUCE_DUALCAST   0x1a
@@ -221,6 +224,7 @@ static constexpr const char* features_names[IDXD_FEATURE_SIZE] = {
     IDXD_FEATURE_NAME(op_dif_insert),
     IDXD_FEATURE_NAME(op_dif_strip),
     IDXD_FEATURE_NAME(op_dif_update),
+    IDXD_FEATURE_NAME(op_dix_gen),
     IDXD_FEATURE_NAME(op_cache_flush),
     IDXD_FEATURE_NAME(op_dual_cast),
     IDXD_FEATURE_NAME(op_create_delta),
@@ -285,6 +289,7 @@ feature_to_opcode_map[] = {
     { device_feature_op_dif_insert,         IDXD_OPCODE_DIF_INSERT,         ACCFG_DEVICE_DSA },
     { device_feature_op_dif_strip,          IDXD_OPCODE_DIF_STRIP,          ACCFG_DEVICE_DSA },
     { device_feature_op_dif_update,         IDXD_OPCODE_DIF_UPDATE,         ACCFG_DEVICE_DSA },
+    { device_feature_op_dix_gen,            IDXD_OPCODE_DIX_GEN,            ACCFG_DEVICE_DSA },
     { device_feature_op_cache_flush,        IDXD_OPCODE_CACHE_FLUSH,        ACCFG_DEVICE_DSA },
     { device_feature_op_dual_cast,          IDXD_OPCODE_DUAL_CAST,          ACCFG_DEVICE_DSA },
     { device_feature_op_create_delta,       IDXD_OPCODE_CREATE_DELTA_REC,   ACCFG_DEVICE_DSA },
