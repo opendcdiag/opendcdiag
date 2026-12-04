@@ -196,67 +196,68 @@ constexpr device_features_t idxd_iax_operation_features_mask = IDXD_FEATURES_MAS
 constexpr device_features_t idxd_all_features_mask =
     idxd_dev_type_features_mask | idxd_dsa_operation_features_mask | idxd_iax_operation_features_mask;
 
-static constexpr const char* features_names[IDXD_FEATURE_SIZE] = {
-    // the list here must be in order and start from 0 to not hit
-    // "non-trivial designated initializers" compiler issue
-    #define IDXD_FEATURE_NAME(x) [std::to_underlying(idxd_feature_ ## x)] = #x
-    IDXD_FEATURE_NAME(dsa),
-    IDXD_FEATURE_NAME(iax),
+constexpr const char* idxd_feature_name(size_t i) {
+    switch (i) {
+        #define IDXD_FEATURE_NAME(x) case std::to_underlying(idxd_feature_ ## x): return #x
+        IDXD_FEATURE_NAME(dsa);
+        IDXD_FEATURE_NAME(iax);
 
-    IDXD_FEATURE_NAME(dsa_v1),
-    IDXD_FEATURE_NAME(dsa_v2),
-    IDXD_FEATURE_NAME(dsa_v3),
-    IDXD_FEATURE_NAME(iax_v1),
-    IDXD_FEATURE_NAME(iax_v2),
-    IDXD_FEATURE_NAME(iax_v3),
+        IDXD_FEATURE_NAME(dsa_v1);
+        IDXD_FEATURE_NAME(dsa_v2);
+        IDXD_FEATURE_NAME(dsa_v3);
+        IDXD_FEATURE_NAME(iax_v1);
+        IDXD_FEATURE_NAME(iax_v2);
+        IDXD_FEATURE_NAME(iax_v3);
 
-    IDXD_FEATURE_NAME(dsa_op_noop),
-    IDXD_FEATURE_NAME(dsa_op_batch),
-    IDXD_FEATURE_NAME(dsa_op_drain),
-    IDXD_FEATURE_NAME(dsa_op_xlat_fetch),
-    IDXD_FEATURE_NAME(op_memmove),
-    IDXD_FEATURE_NAME(op_fill),
-    IDXD_FEATURE_NAME(op_compare),
-    IDXD_FEATURE_NAME(op_compare_pat),
-    IDXD_FEATURE_NAME(op_crc_gen),
-    IDXD_FEATURE_NAME(op_copy_with_crc_gen),
-    IDXD_FEATURE_NAME(op_dif_check),
-    IDXD_FEATURE_NAME(op_dif_insert),
-    IDXD_FEATURE_NAME(op_dif_strip),
-    IDXD_FEATURE_NAME(op_dif_update),
-    IDXD_FEATURE_NAME(op_dix_gen),
-    IDXD_FEATURE_NAME(op_cache_flush),
-    IDXD_FEATURE_NAME(op_dual_cast),
-    IDXD_FEATURE_NAME(op_create_delta),
-    IDXD_FEATURE_NAME(op_apply_delta),
-    IDXD_FEATURE_NAME(op_type_conv),
-    IDXD_FEATURE_NAME(op_reduce),
-    IDXD_FEATURE_NAME(op_reduce_dualcast),
-    IDXD_FEATURE_NAME(op_gather_reduce),
-    IDXD_FEATURE_NAME(op_gather_copy),
-    IDXD_FEATURE_NAME(op_scatter_copy),
-    IDXD_FEATURE_NAME(op_scatter_fill),
+        IDXD_FEATURE_NAME(dsa_op_noop);
+        IDXD_FEATURE_NAME(dsa_op_batch);
+        IDXD_FEATURE_NAME(dsa_op_drain);
+        IDXD_FEATURE_NAME(dsa_op_xlat_fetch);
+        IDXD_FEATURE_NAME(op_memmove);
+        IDXD_FEATURE_NAME(op_fill);
+        IDXD_FEATURE_NAME(op_compare);
+        IDXD_FEATURE_NAME(op_compare_pat);
+        IDXD_FEATURE_NAME(op_crc_gen);
+        IDXD_FEATURE_NAME(op_copy_with_crc_gen);
+        IDXD_FEATURE_NAME(op_dif_check);
+        IDXD_FEATURE_NAME(op_dif_insert);
+        IDXD_FEATURE_NAME(op_dif_strip);
+        IDXD_FEATURE_NAME(op_dif_update);
+        IDXD_FEATURE_NAME(op_dix_gen);
+        IDXD_FEATURE_NAME(op_cache_flush);
+        IDXD_FEATURE_NAME(op_dual_cast);
+        IDXD_FEATURE_NAME(op_create_delta);
+        IDXD_FEATURE_NAME(op_apply_delta);
+        IDXD_FEATURE_NAME(op_type_conv);
+        IDXD_FEATURE_NAME(op_reduce);
+        IDXD_FEATURE_NAME(op_reduce_dualcast);
+        IDXD_FEATURE_NAME(op_gather_reduce);
+        IDXD_FEATURE_NAME(op_gather_copy);
+        IDXD_FEATURE_NAME(op_scatter_copy);
+        IDXD_FEATURE_NAME(op_scatter_fill);
 
-    IDXD_FEATURE_NAME(iax_op_noop),
-    IDXD_FEATURE_NAME(iax_op_batch),
-    IDXD_FEATURE_NAME(iax_op_drain),
-    IDXD_FEATURE_NAME(iax_op_xlat_fetch),
-    IDXD_FEATURE_NAME(op_crc64),
-    IDXD_FEATURE_NAME(op_scan),
-    IDXD_FEATURE_NAME(op_extract),
-    IDXD_FEATURE_NAME(op_select),
-    IDXD_FEATURE_NAME(op_expand),
-    IDXD_FEATURE_NAME(op_compress),
-    IDXD_FEATURE_NAME(op_decompress),
-    IDXD_FEATURE_NAME(op_decrypt),
-    IDXD_FEATURE_NAME(op_encrypt),
-    #undef IDXD_FEATURE_NAME
-};
+        IDXD_FEATURE_NAME(iax_op_noop);
+        IDXD_FEATURE_NAME(iax_op_batch);
+        IDXD_FEATURE_NAME(iax_op_drain);
+        IDXD_FEATURE_NAME(iax_op_xlat_fetch);
+        IDXD_FEATURE_NAME(op_crc64);
+        IDXD_FEATURE_NAME(op_scan);
+        IDXD_FEATURE_NAME(op_extract);
+        IDXD_FEATURE_NAME(op_select);
+        IDXD_FEATURE_NAME(op_expand);
+        IDXD_FEATURE_NAME(op_compress);
+        IDXD_FEATURE_NAME(op_decompress);
+        IDXD_FEATURE_NAME(op_decrypt);
+        IDXD_FEATURE_NAME(op_encrypt);
+        #undef IDXD_FEATURE_NAME
+        default: return nullptr;
+    }
+}
 
 consteval device_features_t idxd_check_features_names() {
     for (size_t i = 0; i < IDXD_FEATURE_SIZE; i++) {
         device_features_t feature = device_features_t{1} << i;
-        if ((!(idxd_all_features_mask & feature)) ^ (!features_names[i])) {
+        if ((!(idxd_all_features_mask & feature)) ^ (!idxd_feature_name(i))) {
             return feature;
         }
     }
