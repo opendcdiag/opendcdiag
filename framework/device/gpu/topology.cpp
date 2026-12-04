@@ -239,7 +239,7 @@ std::string build_failure_mask_for_topology(const struct test* test)
             mask += ':';
         }
         auto *data = sApp->test_thread_data(info.gpu());
-        if (data->has_failed()) {
+        if (data->has_attributable_failure()) {
             totalfailcount++;
             mask += 'X';
         } else {

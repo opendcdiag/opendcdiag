@@ -1889,7 +1889,7 @@ std::string Topology::build_failure_mask(const struct test *test) const
 
     std::set<int> failing_cpus;
     for_each_test_thread([&](PerThreadData::Test *data, int, int device) {
-        if (data->has_failed()) {
+        if (data->has_attributable_failure()) {
             int cpu = data->thread_flags & PerThreadData::Common::Flag::CrossCheckFailure
                     ? data->failing_cpu_plus_1 - 1 : device_info[device].cpu_number;
             failing_cpus.insert(cpu);
