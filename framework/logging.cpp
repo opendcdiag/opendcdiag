@@ -546,13 +546,11 @@ void logging_init_global(void)
     stderr_fd = open_memfd(MemfdCloseOnExec);
 #endif
 
-    // open log files for each main thread
-    auto logopener = [](PerThreadData::Common *data, int) {
-        data->log_fd = open_new_log();
-    };
-    for_each_main_thread(logopener);
+    // Open logs for all allocated slots; later attempts may use different slices.
+    for (int i = 0; i < sApp->shmem->main_thread_count; ++i)
+        sApp->main_thread_data(i)->log_fd = open_new_log();
     for (int i = 0; i < thread_count(); i++)
-        logopener(sApp->test_thread_data(i), i);
+        sApp->test_thread_data(i)->log_fd = open_new_log();
 
 #ifdef __GLIBC__
     setenv("LIBC_FATAL_STDERR_", "1", true);
@@ -593,12 +591,10 @@ int logging_close_global(int exitcode)
 
 #ifndef NDEBUG
     // close all log files (in release mode, the OS closes for us)
-    auto logcloser = [](PerThreadData::Common *data, int) {
-        close(data->log_fd);
-    };
-    for_each_main_thread(logcloser);
+    for (int i = 0; i < sApp->shmem->main_thread_count; ++i)
+        close(sApp->main_thread_data(i)->log_fd);
     for (int i = 0; i < thread_count(); i++)
-        logcloser(sApp->test_thread_data(i), i);
+        close(sApp->test_thread_data(i)->log_fd);
 #endif
 
     /* leak all file descriptors without closing, the application

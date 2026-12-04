@@ -412,9 +412,6 @@ static void attach_shmem(int fd)
 
     attach_shmem_internal(fd, size);
     close(fd);
-
-    // barrier with the parent process
-    sApp->main_thread_data()->thread_state.exchange(thread_not_started, std::memory_order_acquire);
 }
 
 __attribute__((weak, noclone, noinline)) void print_application_banner()

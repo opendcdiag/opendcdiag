@@ -3166,6 +3166,31 @@ visible_device_count() {
     echo "$count"
 }
 
+@test "full-system failure attribution ignores ranges from the preceding sliced test" {
+    declare -A yamldump
+    [[ "$SANDSTONE_DEVICE_TYPE" = CPU ]] || skip "CPU failure mask required"
+    $is_debug || skip "Test only works with Debug builds to mock the topology"
+    (( $(visible_device_count) >= 4 )) || skip "Need at least 4 logical processors"
+
+    local testlist=$BATS_TEST_TMPDIR/test-list
+    printf '%s\n' selftest_pass selftest_fail_run_mainproc > "$testlist"
+
+    # One worker per socket in the sliced test, both on socket 0 in the full-system test.
+    SANDSTONE_MOCK_TOPOLOGY='p0c0 p0c1 p1c0 p1c1' \
+        sandstone_selftest -n4 -fexec --test-list-file "$testlist" --max-cores-per-slice=2 \
+        --thread-ratio=50% --retest-on-failure=1 --total-retest-on-failure=1
+    [[ $status -eq 1 ]]
+    test_yaml_numeric /test-plans/heuristic@len 'value == 2'
+    test_yaml_regexp /tests/0/test selftest_pass
+    test_yaml_regexp /tests/0/result pass
+    test_yaml_regexp /tests/1/test selftest_fail_run_mainproc
+    test_yaml_regexp /tests/1/result fail
+    test_yaml_expr /tests/1/fail/cpu-mask = XX:..
+    test_yaml_regexp /tests/2/result fail
+    test_yaml_expr /tests/2/state/retry = True
+    test_yaml_expr /tests/2/fail/cpu-mask = XX:..
+}
+
 check_thread_ratio_plans() {
     local ratio=$1
     local logical_id_key=logical
