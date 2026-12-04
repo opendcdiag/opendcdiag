@@ -1,0 +1,10 @@
+# Copyright 2026 Intel Corporation.
+# SPDX-License-Identifier: Apache-2.0
+# Same independent framing as lcg1-input.list. Seed 2 yields input 30 and output 33.
+# Both a standalone row and an input-only row immediately follow an output reference
+# that would not match their outputs.
+selftest_replay:10 seed=LCG:1 in=9f8bd51fb5bc85cd8a57866dc8007edda713677efed64759a6ce0f8116c5edb9 out=9aca28350bde09ca70545d40172fea843a0369784c8f618c1af56a170dbadc8e
+selftest_pass
+selftest_replay:10 seed=LCG:1 in=9f8bd51fb5bc85cd8a57866dc8007edda713677efed64759a6ce0f8116c5edb9 out=9aca28350bde09ca70545d40172fea843a0369784c8f618c1af56a170dbadc8e
+selftest_replay:10 seed=LCG:2 in=2f8db4662161eefba81c2032eb719ae1af78dbba647665d371727c5982e8f730
+selftest_replay : 10 seed=LCG:2 in=2F8DB4662161EEFBA81C2032EB719AE1AF78DBBA647665D371727C5982E8F730 out=04DA9F397523FA43F7E329D22267437F7631562A68A9A7CFE851165D820CA33D

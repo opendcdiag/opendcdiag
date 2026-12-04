@@ -71,8 +71,9 @@ void KeyValuePairLogger::print(int tc)
                         mixed_slice_fail_percent.value_or(100. * (thread_count() - pc) / thread_count()));
         logging_printf(LOG_LEVEL_VERBOSE(1), "%s_random_generator_state = %s\n", test->id,
                        random_format_seed().c_str());
-        logging_printf(LOG_LEVEL_VERBOSE(1), "%s_fail_mask = %s\n", test->id,
-                       build_failure_mask_for_topology(test).c_str());
+        std::string fail_mask = build_failure_mask_for_topology(test);
+        if (!has_replay_output_mismatch || !fail_mask.empty())
+            logging_printf(LOG_LEVEL_VERBOSE(1), "%s_fail_mask = %s\n", test->id, fail_mask.c_str());
         if (std::string time = format_duration(earliest_fail); time.size())
             logging_printf(LOG_LEVEL_VERBOSE(1), "%s_earliest_fail_time = %s\n", test->id, time.c_str());
     }
@@ -204,8 +205,7 @@ void TapFormatLogger::print(int tc)
         extra += "Interrupted";
         break;
     case TestResult::OperatingSystemError:
-        extra += "Operating system error: ";
-        extra += format_status_code();
+        extra += operating_system_error_reason();
         break;
     }
 
@@ -246,8 +246,6 @@ const char *TapFormatLogger::quality_string(const struct test *test)
 
 std::string TapFormatLogger::format_status_code()
 {
-    if (childExitStatus.result == TestResult::OperatingSystemError)
-        return sysexit_reason(childExitStatus);
     std::string msg = crash_reason(childExitStatus);
     if (msg.empty()) {
         // format the number

@@ -228,13 +228,14 @@ static line_type parse_test_list_line(std::string line, SandstoneTestSet *test_s
         auto cit = it;
         while (cit != line.end() && *cit != '#' && !is_ignored(*cit)) ++cit;
         tokens.emplace_back(it, cit);
-        if (tokens.size() > 4) return LT_SYNTAX_ERROR;
+        if (tokens.size() > 5) return LT_SYNTAX_ERROR;
         it = cit;
     }
     // A standalone name followed by a bare colon keeps the default duration.
     duration &= tokens.size() > 1;
     size_t fields = duration ? 2 : 1;
-    if (tokens.size() != fields && tokens.size() != fields + 2) return LT_SYNTAX_ERROR;
+    if (tokens.size() != fields && tokens.size() != fields + 2 && tokens.size() != fields + 3)
+        return LT_SYNTAX_ERROR;
     if (duration && tokens[1].find_first_of("=:") != std::string::npos)
         return LT_SYNTAX_ERROR;
     if (tokens.size() > fields) {
@@ -243,6 +244,12 @@ static line_type parse_test_list_line(std::string line, SandstoneTestSet *test_s
                 || !tokens[fields + 1].starts_with("in=")
                 || !SandstoneCrossCheck::decode_digest(std::string_view(tokens[fields + 1]).substr(3), reference->input))
             return LT_SYNTAX_ERROR;
+        if (tokens.size() == fields + 3) {
+            std::string_view output = tokens[fields + 2];
+            if (!output.starts_with("out=")
+                    || !SandstoneCrossCheck::decode_digest(output.substr(4), reference->output.emplace()))
+                return LT_SYNTAX_ERROR;
+        }
         reference->seed = tokens[fields].substr(5);
         ti.replay = std::move(reference);
     }

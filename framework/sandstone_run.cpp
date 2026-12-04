@@ -24,6 +24,7 @@
 #   include "effective_cpu_freq.hpp"
 #endif
 
+#include <algorithm>
 #include <barrier>
 #include <chrono>
 #include <ranges>
@@ -1242,6 +1243,12 @@ static TestResult run_one_test_inner(struct test *test, bool init_in_aux_thread 
         }
 
         sApp->test_tests_finish(test);
+        if (verification == VerificationResult::ReplayOutputDigestError) {
+            // Report the controlled error in the parent after ordinary test cleanup.
+            sApp->main_thread_data()->thread_flags |=
+                    uint32_t(PerThreadData::Common::Flag::ReplayOutputDigestError);
+            return TestResult::Failed;
+        }
         if (rejected_input || verification == VerificationResult::Failed || state == TestResult::Failed)
             return TestResult::Failed;
         if (verification == VerificationResult::Invalid)
@@ -1684,25 +1691,46 @@ static TestResult run_one_test_once(const struct test *test)
     // print results and find out if the test failed
     MonotonicTimePoint now = MonotonicTimePoint::clock::now();
     bool replay_activation_rejected = false;
+    const ChildExitStatus *replay_output_digest_error = nullptr;
+    using Flag = PerThreadData::Common::Flag;
     for (size_t child = 0; child < children.results.size(); ++child) {
         ChildExitStatus &result = children.results[child];
-        if (sApp->shmem->cfg.has_replay
-                && (sApp->main_thread_data(int(child))->thread_flags
-                    & PerThreadData::Common::Flag::ReplayActivationRejected)) {
-            replay_activation_rejected = true;
-            if (sApp->current_fork_mode() == SandstoneApplication::ForkMode::exec_each_test
-                    && result.result == TestResult::OperatingSystemError
-                    && (result.extra == EX_DATAERR || result.extra == EX_UNAVAILABLE)) {
-                logging_printf(LOG_LEVEL_QUIET, "%s\n", result.extra == EX_DATAERR
-                               ? "Replay child seed/reference activation error"
-                               : "Replay child hashing error: OpenSSL runtime initialization failed");
-                exit(cleanup_global(EX_DATAERR, {}));
+        if (sApp->shmem->cfg.has_replay) {
+            uint32_t flags = sApp->main_thread_data(int(child))->thread_flags;
+            replay_activation_rejected |= bool(flags & Flag::ReplayActivationRejected);
+            if (result.result == TestResult::Failed && (flags & Flag::ReplayOutputDigestError)) {
+                result.result = TestResult::OperatingSystemError;
+                result.extra = EX_DATAERR;
+                if (!replay_output_digest_error)
+                    replay_output_digest_error = &result;
             }
         }
         if (result.endtime == MonotonicTimePoint())
             result.endtime = now;
     }
-    TestResult testResult = logging_print_results(children.results, test);
+
+    if (replay_activation_rejected && sApp->current_fork_mode() == SandstoneApplication::ForkMode::exec_each_test) {
+        bool startup_rejected = false;
+        for (size_t child = 0; child < children.results.size(); ++child) {
+            const ChildExitStatus &result = children.results[child];
+            uint32_t flags = sApp->main_thread_data(int(child))->thread_flags;
+            if ((flags & Flag::ReplayActivationRejected) && result.result == TestResult::OperatingSystemError
+                    && (result.extra == EX_DATAERR || result.extra == EX_UNAVAILABLE)) {
+                startup_rejected = true;
+                // Keep YAML and TAP valid when the sibling digest error needs a test report.
+                logging_printf(LOG_LEVEL_QUIET, "%s%s\n", replay_output_digest_error ? "# " : "",
+                               result.extra == EX_DATAERR ? "Replay child seed/reference activation error"
+                               : "Replay child hashing error: OpenSSL runtime initialization failed");
+            }
+        }
+        if (startup_rejected && !replay_output_digest_error)
+            exit(cleanup_global(EX_DATAERR, {}));
+    }
+    TestResult testResult = logging_print_results(children.results, test, replay_output_digest_error);
+    if (replay_output_digest_error) {
+        cleanup_internal(test);
+        exit(cleanup_global(EX_DATAERR, {}));
+    }
     if (replay_activation_rejected)
         exit(cleanup_global(EX_DATAERR, {}));
     switch (testResult) {
@@ -1736,12 +1764,17 @@ static TestResult run_one_test_once(const struct test *test)
 static void analyze_test_failures(const struct test *test, int fail_count, int attempt_count,
                                   const PerThreadFailures &per_thread_failures,
                                   const PerDeviceFailures &per_device_failures,
-                                  bool has_crosscheck_failures, bool has_crosscheck_no_majority)
+                                  bool has_crosscheck_failures, bool has_crosscheck_no_majority,
+                                  bool has_replay_output_mismatch)
 {
     logging_printf(LOG_LEVEL_VERBOSE(1), "# Test failed %d out of %d times"
                                          " (%.1f%%)\n", fail_count, attempt_count,
                    fail_count * 100.0 / attempt_count);
     logging_restricted(LOG_LEVEL_QUIET, "Test failed (#%s%x).", test->id, fail_count - 1);
+
+    if (has_replay_output_mismatch &&
+            std::ranges::none_of(per_device_failures, [](auto pattern) { return pattern != 0; }))
+        return;
 
     // First, determine if all workers failed the exact same way.
     bool all_threads_failed_equally = true;
@@ -1806,12 +1839,19 @@ TestResult run_one_test(const test_cfg_info &test_cfg, PerThreadFailures &per_th
 {
     sApp->active_replay = test_cfg.replay;
     sApp->shmem->cfg.has_replay = bool(test_cfg.replay);
-    if (test_cfg.replay)
+    if (test_cfg.replay) {
         sApp->shmem->cfg.replay_input_digest = test_cfg.replay->input;
+        if (test_cfg.replay->output) {
+            sApp->shmem->cfg.has_replay_output = true;
+            sApp->shmem->cfg.replay_output_digest = *test_cfg.replay->output;
+        }
+    }
     auto reset_replay = scopeExit([] {
         sApp->active_replay.reset();
         sApp->shmem->cfg.has_replay = false;
+        sApp->shmem->cfg.has_replay_output = false;
         sApp->shmem->cfg.replay_input_digest = {};
+        sApp->shmem->cfg.replay_output_digest = {};
     });
     const struct test *test = test_cfg.test;
     TestResult state = TestResult::Skipped;
@@ -1831,12 +1871,15 @@ TestResult run_one_test(const test_cfg_info &test_cfg, PerThreadFailures &per_th
     PerDeviceFailures per_device_failures;
     bool has_crosscheck_failures = false;
     bool has_crosscheck_no_majority = false;
+    bool has_replay_output_mismatch = false;
     auto mark_up_failures = [&](int attempt) {
         if (per_device_failures.empty())
             per_device_failures.resize(device_count(), 0);
         ++fail_count;
         for_each_main_thread([&](PerThreadData::Main *data, int) {
-            has_crosscheck_no_majority |= bool(data->thread_flags & PerThreadData::Common::Flag::CrossCheckNoMajority);
+            using Flag = PerThreadData::Common::Flag;
+            has_crosscheck_no_majority |= bool(data->thread_flags & Flag::CrossCheckNoMajority);
+            has_replay_output_mismatch |= bool(data->thread_flags & Flag::ReplayOutputMismatch);
         });
         for_each_test_thread([&](PerThreadData::Test *data, int) {
             has_crosscheck_failures |= data->has_attributable_failure()
@@ -1995,7 +2038,8 @@ TestResult run_one_test(const test_cfg_info &test_cfg, PerThreadFailures &per_th
         }
 
         analyze_test_failures(test, fail_count, iterations, per_thread_failures,
-                              per_device_failures, has_crosscheck_failures, has_crosscheck_no_majority);
+                              per_device_failures, has_crosscheck_failures, has_crosscheck_no_majority,
+                              has_replay_output_mismatch);
         state = TestResult::Failed;
     }
 

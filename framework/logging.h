@@ -101,7 +101,8 @@ public:
         void unmap();
     };
 
-    AbstractLogger(const struct test *test, std::span<const ChildExitStatus> state);
+    AbstractLogger(const struct test *test, std::span<const ChildExitStatus> state,
+                   const ChildExitStatus *replay_output_digest_error);
 
     static constexpr char program_version[] = SANDSTONE_EXECUTABLE_NAME "-" GIT_ID;
     static int real_stdout_fd;
@@ -147,10 +148,13 @@ public:
 
 protected:
     std::optional<double> mixed_slice_fail_percent;
+    bool has_replay_output_mismatch = false;
+    bool has_replay_output_digest_error = false;
 
     LogLevelVerbosity loglevel() const;
     bool should_print_fail_info() const;
     bool is_skip_only(const LogMessagesFile &msgs) const;
+    std::string operating_system_error_reason() const;
 
     // shared between the TAP and key-value loggers; YAML overrides
     static void format_and_print_message(int fd, std::string_view message, bool from_thread_message);
@@ -164,9 +168,7 @@ private:
 class YamlLogger : public AbstractLogger
 {
 public:
-    YamlLogger(const struct test *test, std::span<const ChildExitStatus> state)
-        : AbstractLogger(test, state)
-    { }
+    using AbstractLogger::AbstractLogger;
 
     static inline std::string get_current_time();
     static const char *quality_string(const struct test *test);
