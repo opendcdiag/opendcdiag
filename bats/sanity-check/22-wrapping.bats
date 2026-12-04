@@ -202,3 +202,72 @@ EOF
     test_yaml_expr /tests/1/fail/cpu-mask = None
     test_yaml_expr /tests/1/fail/time-to-fail = None
 }
+
+@test "completed slice failure survives an ignored wrapper OS error" {
+    declare -A yamldump
+    wrapper_skip_unless_direct
+    if $is_windows; then skip "Requires a POSIX exec wrapper"; fi
+    [[ "$SANDSTONE_DEVICE_TYPE" = CPU ]] || skip "CPU failure mask required"
+    $is_debug || skip "Test only works with Debug builds to mock the topology"
+    (( $($SANDSTONE --dump-device-info | grep -c '^[0-9]') >= 4 )) || skip "Need at least 4 logical processors"
+
+    export SANDSTONE_MOCK_TOPOLOGY='p0c0 p0c1 p1c0 p1c1'
+    local wrapper='if [ "$2" -eq 1 ]; then exit 69; fi; exec "$0" "$@"'
+    local -a args=(-n4 -fexec -vvv -e selftest_fail --max-cores-per-slice=2 --max-test-loop-count=1
+                   --retest-on-failure=1 --total-retest-on-failure=1)
+
+    sandstone_selftest "${args[@]}" --wrapper-script "$wrapper"
+    [[ $status -eq 2 ]]
+    test_yaml_regexp /exit invalid
+    test_yaml_numeric /test-plans/heuristic@len 'value == 2'
+    test_yaml_numeric /tests@len 'value == 1'
+    test_yaml_regexp /tests/0/result 'operating system error'
+    test_yaml_numeric /tests/0/result-details/code 'value == 69'
+
+    sandstone_selftest "${args[@]}" --wrapper-script "$wrapper" --ignore-os-errors
+    [[ $status -eq 1 ]]
+    test_yaml_regexp /exit fail
+    test_yaml_numeric /tests@len 'value == 2'
+    test_yaml_regexp /tests/0/result fail
+    test_yaml_regexp /tests/1/result fail
+    test_yaml_expr /tests/1/state/retry = True
+    test_yaml_expr /tests/0/fail/cpu-mask = XX:..
+    test_yaml_expr /tests/1/fail/cpu-mask = XX:..
+    [[ $(grep -c 'slice 1 ignored operating system error 69 (service unavailable)' "$outputfile") -eq 2 ]]
+    grep -F '# Test failed 2 out of 2 times' "$outputfile"
+
+    run $SANDSTONE --selftests --ignore-mce-errors --disable @postexec -o - --output-format=key-value \
+        "${args[@]}" --wrapper-script "$wrapper" --ignore-os-errors
+    [[ $status -eq 1 ]]
+    [[ $(grep -c 'selftest_fail_pass_count = 0$' <<< "$output") -eq 2 ]]
+    [[ $(grep -c 'selftest_fail_fail_percent = 100\.0$' <<< "$output") -eq 2 ]]
+
+    # This time the sibling's workers pass before its wrapper returns an OS error.
+    wrapper='if [ "$2" -eq 1 ]; then "$0" "$1" "$2" "$3" selftest_pass "$5" && exit 69; exit $?; fi; exec "$0" "$@"'
+    run $SANDSTONE --selftests --ignore-mce-errors --disable @postexec -o - --output-format=key-value \
+        "${args[@]}" --wrapper-script "$wrapper" --ignore-os-errors
+    [[ $status -eq 1 ]]
+    [[ $(grep -c 'selftest_fail_pass_count = 2$' <<< "$output") -eq 2 ]]
+    [[ $(grep -c 'selftest_fail_fail_percent = 50\.0$' <<< "$output") -eq 2 ]]
+
+    # Two passes, one failure, and one unstarted worker on the other socket.
+    wrapper='if [ "$2" -eq 3 ]; then exit 69; fi; exec "$0" "$@"'
+    run $SANDSTONE --selftests --disable @postexec -o - --output-format=key-value \
+        -n4 -fexec -vvv -e selftest_fail_socket1 --max-cores-per-slice=1 --retest-on-failure=0 \
+        --wrapper-script "$wrapper" --ignore-os-errors
+    [[ $status -eq 1 ]]
+    [[ "$output" = *'selftest_fail_socket1_pass_count = 2'* ]]
+    [[ "$output" = *'selftest_fail_socket1_fail_percent = 33.3'* ]]
+    [[ "$output" = *'slice 3 ignored operating system error 69'* ]]
+
+    # A sibling that times out after starting workers must not implicate their CPUs.
+    wrapper='if [ "$2" -eq 1 ]; then exec "$0" "$1" "$2" "$3" selftest_freeze "$5"; fi; exec "$0" "$@"'
+    sandstone_selftest "${args[@]}" --wrapper-script "$wrapper" --ignore-os-errors --timeout=500 \
+        --total-retest-on-failure=0
+    [[ $status -eq 1 ]]
+    test_yaml_numeric /tests@len 'value == 1'
+    test_yaml_regexp /tests/0/result fail
+    test_yaml_expr /tests/0/fail/cpu-mask = XX:..
+    grep -F 'slice 1 ignored timeout' "$outputfile"
+    grep -F 'did not exit, sending signal SIGQUIT' "$outputfile"
+}

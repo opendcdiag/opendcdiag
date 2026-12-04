@@ -68,7 +68,7 @@ void KeyValuePairLogger::print(int tc)
                    device_has_feature(cpu_feature_hypervisor) ? "yes" : "no");
     if (should_print_fail_info()) {
         logging_printf(LOG_LEVEL_VERBOSE(1), "%s_fail_percent = %.1f\n", test->id,
-                       100. * (thread_count() - pc) / thread_count());
+                        mixed_slice_fail_percent.value_or(100. * (thread_count() - pc) / thread_count()));
         logging_printf(LOG_LEVEL_VERBOSE(1), "%s_random_generator_state = %s\n", test->id,
                        random_format_seed().c_str());
         logging_printf(LOG_LEVEL_VERBOSE(1), "%s_fail_mask = %s\n", test->id,

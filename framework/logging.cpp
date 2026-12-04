@@ -1764,12 +1764,35 @@ static ChildExitStatus find_most_serious_result(std::span<const ChildExitStatus>
     return *std::max_element(results.begin(), results.end(), comparator);
 }
 
+static bool is_ignorable_os_error(TestResult result)
+{
+    return result == TestResult::OperatingSystemError || result == TestResult::TimedOut
+            || result == TestResult::OutOfMemory;
+}
+
 inline AbstractLogger::AbstractLogger(const struct test *test, std::span<const ChildExitStatus> state_)
     : test(test),
       slices(state_),
       childExitStatus(find_most_serious_result(state_)),
       testResult(childExitStatus.result)
 {
+    if (sApp->ignore_os_errors && is_ignorable_os_error(testResult)) {
+        bool completed_failure = false;
+        ChildExitStatus non_ignored{ TestResult::Skipped };
+        for (const ChildExitStatus &slice : slices) {
+            completed_failure |= slice.result == TestResult::Failed;
+            if (!is_ignorable_os_error(slice.result) && slice.result > non_ignored.result)
+                non_ignored = slice;
+        }
+        // Keep the original result and its diagnostics unless a slice explicitly failed.
+        if (completed_failure) {
+            childExitStatus = non_ignored;
+            testResult = non_ignored.result;
+            collect_mixed_slice_results();
+            return;
+        }
+    }
+
     // check that most serious result
     switch (testResult) {
     case TestResult::Skipped:
@@ -1847,6 +1870,50 @@ inline AbstractLogger::AbstractLogger(const struct test *test, std::span<const C
 
     if (testResult == TestResult::Passed && pc == sc)
         testResult = TestResult::Skipped;       // all threads skipped
+}
+
+void AbstractLogger::collect_mixed_slice_results()
+{
+    int failed_workers = 0;
+    for (size_t i = 0; i < slices.size(); ++i) {
+        const ChildExitStatus &slice = slices[i];
+        bool ignored = is_ignorable_os_error(slice.result);
+        if (slice.result == TestResult::OperatingSystemError) {
+            logging_printf(LOG_LEVEL_QUIET, "# %s: slice %zu ignored operating system error %u (%s)\n",
+                           test->id, i, slice.extra, sysexit_reason(slice));
+        } else if (slice.result == TestResult::TimedOut) {
+            logging_printf(LOG_LEVEL_QUIET, "# %s: slice %zu ignored timeout\n", test->id, i);
+        } else if (slice.result == TestResult::OutOfMemory) {
+            logging_printf(LOG_LEVEL_QUIET, "# %s: slice %zu ignored out of memory (code %u)\n",
+                           test->id, i, slice.extra);
+        }
+
+        auto main = sApp->main_thread_data(i);
+        if (!ignored && main->has_failed())
+            earliest_fail = std::min(earliest_fail, main->fail_time);
+
+        auto range = main->thread_range;
+        for (int j = 0; j < range.thread_count; ++j) {
+            auto data = sApp->test_thread_data(range.starting_thread + j);
+            auto state = data->thread_state.load(std::memory_order_relaxed);
+            bool failed = data->has_failed();
+            // An ignored slice can have finished workers. Keep those outcomes, but
+            // don't attribute an error recorded on an unfinished worker to its CPU.
+            if (ignored && failed && state != thread_failed) {
+                data->thread_flags |= unsigned(PerThreadData::Common::Flag::UnfinishedIgnoredFailure);
+                continue;
+            }
+            if (failed)
+                earliest_fail = std::min(earliest_fail, data->fail_time);
+            if (state == thread_failed && failed)
+                ++failed_workers;
+            else if (state == thread_succeeded && !failed)
+                ++pc;
+        }
+    }
+    // Skipped, unstarted, and unfinished workers aren't passes or failures.
+    int completed = pc + failed_workers;
+    mixed_slice_fail_percent = completed ? 100. * failed_workers / completed : 0.;
 }
 
 bool AbstractLogger::is_skip_only(const LogMessagesFile &msgs) const
