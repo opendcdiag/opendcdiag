@@ -1157,7 +1157,6 @@ static TestResult run_one_test_inner(struct test *test, bool init_in_aux_thread 
         int ret = 0;
         test->per_thread = sApp->user_thread_data.data();
         std::fill_n(test->per_thread, sApp->thread_count, test_data_per_thread{});
-        init_per_thread_data();
 
         sApp->crosscheck_state.reset(size_t(sApp->thread_count));
         auto release_crosscheck = scopeExit([&] {
@@ -1516,7 +1515,14 @@ static StartedChild spawn_child(const char *test_id, int child_number,
     return ret;
 }
 
-static int slices_for_test(const struct test *test)
+static void set_full_system_slice(int thread_count)
+{
+    sApp->main_thread_data()->device_range = { 0, sApp->device_count };
+    sApp->main_thread_data()->thread_range = { 0, thread_count };
+    sApp->active_slice_count = 1;
+}
+
+static void set_test_slices(const struct test *test)
 {
     SlicePlans::Type type = [=]() {
         switch (test->flags & test_schedule_mask) {
@@ -1541,23 +1547,23 @@ static int slices_for_test(const struct test *test)
         return SlicePlans::Heuristic;
     }();
     if (type == SlicePlans::FullSystem) {
-        sApp->main_thread_data()->device_range = { 0, sApp->device_count };
-        sApp->main_thread_data()->thread_range = { 0, sApp->thread_count };
-        return 1;
+        set_full_system_slice(sApp->thread_count);
+        return;
     }
 
     const SlicePlans::Slices &plan = sApp->slice_plans.plans[type];
+    assert(!plan.empty() && plan.size() <= size_t(sApp->shmem->main_thread_count));
     for (size_t i = 0; i < plan.size(); ++i) {
         sApp->main_thread_data(i)->device_range = plan[i].device_range;
         sApp->main_thread_data(i)->thread_range = plan[i].thread_range;
     }
 
-    return plan.size();
+    sApp->active_slice_count = plan.size();
 }
 
 static void run_one_test_children(ChildrenList &children, const struct test *test)
 {
-    int child_count = slices_for_test(test);
+    int child_count = sApp->active_slice_count;
     if (sApp->current_fork_mode() != SandstoneApplication::ForkMode::exec_each_test) {
         assert(sApp->current_fork_mode() != SandstoneApplication::ForkMode::child_exec_each_test
                 && "child_exec_each_test mode can only happen in the child side!");
@@ -1597,14 +1603,9 @@ static void run_one_test_children(ChildrenList &children, const struct test *tes
 
 static void run_one_test_init_in_parent(ChildrenList &children, const struct test *test)
 {
-    // Set up device/thread ranges so logging can iterate over them
-    sApp->main_thread_data()->device_range = { 0, sApp->device_count };
-    sApp->main_thread_data()->thread_range = { 0, sApp->thread_count };
-
     ScopedValueRollback resetCurrentTest(sApp->current_test, test, nullptr);
 
     TestResult res;
-    init_per_thread_data();
     sApp->crosscheck_state.reset(size_t(sApp->thread_count));
     auto release_crosscheck = scopeExit([&] {
         sApp->crosscheck_state.reset();
@@ -1638,9 +1639,6 @@ static void run_one_test_init_in_parent(ChildrenList &children, const struct tes
 
 static void run_one_test_in_parent(ChildrenList &children, const struct test *test)
 {
-    // Set up device/thread ranges so logging can iterate over them
-    sApp->main_thread_data()->device_range = { 0, sApp->device_count };
-    sApp->main_thread_data()->thread_range = { 0, sApp->thread_count };
     auto state = run_one_test_inner(const_cast<struct test*>(test));
     children.results.emplace_back(ChildExitStatus{ state });
 }
@@ -1649,16 +1647,20 @@ static TestResult run_one_test_once(const struct test *test)
 {
     ChildrenList children;
 
-    // Reset before launching children, including attempts that fail before child setup.
-    for_each_main_thread([](PerThreadData::Main *data, int) {
-        using Flag = PerThreadData::Common::Flag;
-        data->thread_flags &= ~(Flag::CrossCheckNoMajority | Flag::ReplayActivationRejected);
-    });
-
     sApp->current_test_count++;
-    if (device_features_t missing = (test->compiler_minimum_device | test->minimum_cpu) & ~device_features) {
-        init_per_thread_data();
+    device_features_t missing = (test->compiler_minimum_device | test->minimum_cpu) & ~device_features;
+    bool skip_beta = test->quality_level == TEST_QUALITY_BETA && test->quality_level < sApp->requested_quality;
+    bool skip = missing || skip_beta;
+    bool run_in_parent = !skip && (test->flags & test_in_parent);
+    if (skip || (test->flags & (test_in_parent | test_init_in_parent)))
+        set_full_system_slice(run_in_parent ? sApp->thread_count : 0);
+    else
+        set_test_slices(test);
 
+    // Reset only the current ranges, before a child can exit without running any test code.
+    init_per_thread_data();
+
+    if (missing) {
         // be as brief as possible: if the feature missing is required by the
         // test, then report only those. if not, report the features the test
         // was compiled with, but not those already required by the framework.
@@ -1671,11 +1673,10 @@ static TestResult run_one_test_once(const struct test *test)
         }
 
         children.results.emplace_back(ChildExitStatus{ TestResult::Skipped });
-    } else if (test->quality_level == TEST_QUALITY_BETA && test->quality_level < sApp->requested_quality) {
-        init_per_thread_data();
+    } else if (skip_beta) {
         log_skip(TestResourceIssueSkipCategory, "Test %s is in BETA quality, try again using --beta option", test->id);
         children.results.emplace_back(ChildExitStatus{ TestResult::Skipped });
-    } else if (test->flags & test_in_parent) {
+    } else if (run_in_parent) {
         run_one_test_in_parent(children, test);
     } else if (test->flags & test_init_in_parent) {
         run_one_test_init_in_parent(children, test);

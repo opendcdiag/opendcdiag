@@ -117,6 +117,7 @@ struct alignas(64) TestCommon : Common
         Common::init();
         inner_loop_count = inner_loop_count_at_fail = 0;
         previous_cpu = LogicalProcessor::None;
+        tid.store(0, std::memory_order_relaxed);
     }
 };
 } // namespace PerThreadData

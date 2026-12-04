@@ -17,6 +17,7 @@
 #include <numeric>
 #include <set>
 #include <span>
+#include <vector>
 
 struct gpu_info_t *device_info = nullptr;
 
@@ -231,26 +232,31 @@ void apply_deviceset_param(const char *param)
 ///     ..:X.:.X    for 3 RootDevices (2 EndDevices each)
 std::string build_failure_mask_for_topology(const struct test* test)
 {
+    UNUSED_ARGS(test);
+
+    std::vector<bool> failing_devices;
+    for_each_test_thread([&](PerThreadData::Test *data, int, int device) {
+        if (data->has_failed()) {
+            if (failing_devices.empty())
+                failing_devices.resize(device_count());
+            failing_devices[device] = true;
+        }
+    });
+    if (failing_devices.empty())
+        return {};
+
     std::string mask;
-    int totalfailcount = 0;
     for_each_topo_device([&](const gpu_info_t& info) {
         if (info.subdevice_index == 0 && !mask.empty()) {
             // is RootDevice, and first of the root - prepend with ':'
             mask += ':';
         }
-        auto *data = sApp->test_thread_data(info.gpu());
-        if (data->has_failed()) {
-            totalfailcount++;
-            mask += 'X';
-        } else {
-            mask += '.';
-        }
+        int device = info.gpu();
+        assert(device >= 0 && device < device_count());
+        mask += failing_devices[device] ? 'X' : '.';
         return EXIT_SUCCESS;
     });
 
-    if (totalfailcount == 0) {
-        return {};
-    }
     return mask;
 }
 
