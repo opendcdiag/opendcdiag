@@ -8,18 +8,15 @@
  * @test @b mce_check
  * @parblock
  * This test checks the number of Machine Check Events that the
- * system has reported and compares it against the number reported at
- * the beginning of the sandstone run.  If there is a difference then
- * it reports an error.
+ * system has reported and compares it against the previous check (against the
+ * startup counts for the first check). It fails if it detects new events.
  *
  * The purpose of this is to report that a new machine check event was
- * logged during the execution of all the tests.  It is designed to be
- * executed after all regular tests have completed.
+ * logged during the interval. It is designed to run after all regular tests
+ * have completed.
  *
- * This "test" is not really a test in the same way that it does not
- * cause or look for any errors it creates.  If it fails, it means that
- * one of the previous tests executed by this execution of sandstone
- * likely caused a Machine Check Event (MCE).
+ * This check observes platform events. It does not identify which test, if
+ * any, triggered an event.
  * @endparblock
  */
 
@@ -32,21 +29,19 @@
 #include <vector>
 
 namespace {
-// we can use globals as it's run for 0th cpu only (data won't be shared accross >1 threads)
-std::vector<uint32_t> &mce_counts_start()
+// Only the first worker updates the baseline during a check.
+std::vector<uint32_t> &mce_counts_at_last_check()
 {
     static std::vector<uint32_t> counts;
     return counts;
 }
-uint64_t mce_count_last;
 uint64_t last_thermal_event_count;
 
 int mce_check_preinit(struct test *test)
 {
     (void) test;
     last_thermal_event_count = InterruptMonitor::count_thermal_events();
-    mce_counts_start() = InterruptMonitor::get_mce_interrupt_counts();
-    mce_count_last = std::accumulate(mce_counts_start().begin(), mce_counts_start().end(), uint64_t(0));
+    mce_counts_at_last_check() = InterruptMonitor::get_mce_interrupt_counts();
     return EXIT_SUCCESS;
 }
 
@@ -59,30 +54,29 @@ int mce_check_run(struct test *test, int thread)
 
     std::vector<uint32_t> counts = InterruptMonitor::get_mce_interrupt_counts();
 
-    if (counts.size() != mce_counts_start().size()) {
+    auto &previous_counts = mce_counts_at_last_check();
+    if (counts.size() != previous_counts.size()) {
         report_fail_msg("Number of CPUs changed during execution, test is not valid.");
         return EXIT_FAILURE;
     }
 
     std::vector<uint32_t> differences(counts.size());
     for (size_t i = 0; i < counts.size(); ++i)
-        differences[i] = counts[i] - mce_counts_start()[i];
+        differences[i] = counts[i] - previous_counts[i];
 
     // set up for the next iteration (in case there's one)
-    mce_count_last = std::accumulate(counts.begin(), counts.end(), uint64_t(0));
-    mce_counts_start() = std::move(counts);
-    counts.clear();
+    previous_counts = std::move(counts);
 
     // check the CPUs we were running tests on
     for (int i = 0; i < thread_count(); ++i) {
         // translate our thread number to the OS CPU number
-        thread = device_info[i].cpu_number;
-        assert(thread < int(differences.size()));
+        int cpu = device_info[i].cpu_number;
+        assert(cpu < int(differences.size()));
 
-        if (differences[thread] != 0) {
-            log_message(i, SANDSTONE_LOG_ERROR "MCE detected (%u interrupts since start)",
-                        differences[thread]);
-            differences[thread] = 0;
+        if (differences[cpu] != 0) {
+            log_message(i, SANDSTONE_LOG_ERROR "MCE detected (%u new interrupts)",
+                        differences[cpu]);
+            differences[cpu] = 0;
             ++errorcount;
         }
     }
@@ -90,7 +84,9 @@ int mce_check_run(struct test *test, int thread)
     // check if there's any CPU that reported an MCE but we weren't testing on
     for (size_t i = 0; i < differences.size(); ++i) {
         if (differences[i] != 0) {
-            log_message(-1, SANDSTONE_LOG_ERROR "MCE detected on OS CPU %zu that wasn't part of the test set", i);
+            log_message(-1, SANDSTONE_LOG_ERROR "MCE detected on OS CPU %zu that wasn't part of the test set"
+                        " (%u new interrupts)",
+                        i, differences[i]);
             ++errorcount;
         }
     }
@@ -100,7 +96,7 @@ int mce_check_run(struct test *test, int thread)
 
     uint64_t thermal_now = InterruptMonitor::count_thermal_events();
     if (thermal_now != last_thermal_event_count) {
-        log_platform_message(SANDSTONE_LOG_WARNING "Thermal events detected (%zu since start).",
+        log_platform_message(SANDSTONE_LOG_WARNING "Thermal events detected (%zu new events).",
                              size_t(thermal_now - last_thermal_event_count));
         last_thermal_event_count = thermal_now;
     }
@@ -109,10 +105,10 @@ int mce_check_run(struct test *test, int thread)
 }
 }
 
-// Member function defined here as we're using mce_counts_start
+// Member function defined here to access the baseline.
 bool InterruptMonitor::observed_mce_events()
 {
-    return get_mce_interrupt_counts() != mce_counts_start();
+    return get_mce_interrupt_counts() != mce_counts_at_last_check();
 }
 #endif
 
@@ -129,7 +125,7 @@ DECLARE_MANUAL_TEST(mce_check, "Machine Check Exceptions/Events count")
         .desired_duration = -1,
         .fracture_loop_count = -1,
         .quality_level = TEST_QUALITY_PROD,
-        .flags = test_schedule_sequential,
+        .flags = test_schedule_sequential | test_in_parent,
 #else
         .quality_level = TEST_QUALITY_SKIP,
 #endif // __linux__ && __x86_64__

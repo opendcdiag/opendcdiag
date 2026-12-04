@@ -1182,9 +1182,7 @@ int main(int argc, char **argv)
     }
 
     if (InterruptMonitor::InterruptMonitorWorks && test_set->contains(&_test_mce_check)) {
-        if (sApp->current_fork_mode() == SandstoneApplication::ForkMode::exec_each_test) {
-            test_set->remove(&_test_mce_check);
-        } else if (InterruptMonitor::get_mce_interrupt_counts().empty()) {
+        if (InterruptMonitor::get_mce_interrupt_counts().empty()) {
             logging_printf(LOG_LEVEL_QUIET, "# WARNING: Cannot detect MCE events - you may be running in a VM - MCE checking disabled\n");
             test_set->remove(&_test_mce_check);
         }
