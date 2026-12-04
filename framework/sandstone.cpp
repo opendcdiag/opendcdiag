@@ -8,6 +8,7 @@
 #include "sandstone_opts.hpp"
 #include "sandstone_system.h"
 #include "sandstone_tests.h"
+#include "generation_p.hpp"
 #if SANDSTONE_DEVICE_IDXD
 #  include "topology_idxd.hpp"
 #endif
@@ -23,6 +24,7 @@
 #include <chrono>
 #include <map>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include <sys/mman.h>
@@ -315,6 +317,8 @@ static void attach_shmem_internal(int fd, size_t size)
     sApp->main_thread_data_ptr = reinterpret_cast<PerThreadData::Main *>(ptr);
     ptr += ROUND_UP_TO_PAGE(sizeof(PerThreadData::Main) * sApp->shmem->main_thread_count);
     sApp->test_thread_data_ptr = reinterpret_cast<PerThreadData::Test *>(ptr);
+    ptr += ROUND_UP_TO_PAGE(sizeof(PerThreadData::Test) * sApp->shmem->total_thread_count);
+    sApp->generation_result = reinterpret_cast<GenerationResult *>(ptr);
 }
 
 static void init_shmem()
@@ -379,6 +383,7 @@ static void commit_shmem()
     size = ROUND_UP_TO_PAGE(size);
     size += sizeof(PerThreadData::Test) * thread_count();
     size = ROUND_UP_TO_PAGE(size);
+    size += ROUND_UP_TO_PAGE(sizeof(GenerationResult));
 
     if (ftruncate(sApp->shmemfd, offset + size) < 0) {
         perror("internal error: could not enlarge temporary file for sharing memory");
@@ -411,9 +416,6 @@ static void attach_shmem(int fd)
 
     attach_shmem_internal(fd, size);
     close(fd);
-
-    // barrier with the parent process
-    sApp->main_thread_data()->thread_state.exchange(thread_not_started, std::memory_order_acquire);
 }
 
 __attribute__((weak, noclone, noinline)) void print_application_banner()
@@ -626,7 +628,27 @@ static int exec_mode_run(int argc, char **argv)
     if (tests_to_run.size() != 1) return EX_DATAERR;
 
     logging_init_global_child();
-    random_init_global(argv[3]);
+    if (sApp->shmem->cfg.has_replay || sApp->shmem->cfg.generating) {
+        auto reject_activation = [&](int code) {
+            sApp->select_main_thread(child_number);
+            sApp->main_thread_data()->thread_flags |=
+                    uint32_t(PerThreadData::Common::Flag::ReplayActivationRejected);
+            return code;
+        };
+        if (random_load_seed_checked(argv[3]) != RandomSeedResult::Success)
+            return reject_activation(EX_DATAERR);
+#if SANDSTONE_SSL_BUILD
+        bool ssl_ready = sandstone_ssl_init_checked();
+#else
+        constexpr bool ssl_ready = false;
+#endif
+        if (!ssl_ready)
+            return reject_activation(EX_UNAVAILABLE);
+        sApp->generating = sApp->shmem->cfg.generating;
+        random_restore_seed();
+    } else {
+        random_init_global(argv[3]);
+    }
     make_rescheduler(sApp->shmem->cfg.reschedule_mode);
 
     load_test_knob_args({ argv + 4, argv + argc });
@@ -1204,6 +1226,15 @@ int main(int argc, char **argv)
         sApp->frequency_manager->initial_uncore_frequency_setup();
 #endif
 
+    if (opts.generate_test_list_file_path) {
+        sApp->generating = sApp->shmem->cfg.generating = true;
+        if (!generation_start(opts.generate_test_list_file_path)) {
+            generation_abort();
+            return EX_CANTCREAT;
+        }
+        atexit(generation_abort);
+    }
+
     print_application_banner();
     logging_init_global();
     device_specific_init();
@@ -1212,10 +1243,12 @@ int main(int argc, char **argv)
     logging_printf(LOG_LEVEL_VERBOSE(1), "THIS IS AN UNOPTIMIZED BUILD: DON'T TRUST TEST TIMING!\n");
 #endif
 
+    std::optional<bool> ssl_ready;
 #if SANDSTONE_SSL_BUILD
     if (SANDSTONE_SSL_LINKED || sApp->current_fork_mode() != SandstoneApplication::ForkMode::exec_each_test) {
-        sandstone_ssl_init();
-        sandstone_ssl_rand_init();
+        ssl_ready = sandstone_ssl_init_checked();
+        if (*ssl_ready)
+            sandstone_ssl_rand_init();
     }
 #endif
 
@@ -1229,6 +1262,48 @@ int main(int argc, char **argv)
 
     preinit_tests();
     random_restore_seed();
+    if (sApp->generating) {
+        auto first = get_first_test();
+        GenerationSeedCursor cursor(random_format_seed());
+        uint64_t case_id = 0;
+        bool clean = true;
+        for (auto it = first; clean && it != test_set->end(); ++it) {
+            cursor.begin_test();
+            for (int n = 0; clean && n < sApp->generation_cases; ++n) {
+                if (last_signal().signal) {
+                    clean = false;
+                    break;
+                }
+                auto seed = cursor.next();
+                if (!seed) {
+                    logging_printf(LOG_LEVEL_QUIET, "Generation requires distinct valid starting seeds; fixed/constant RNG is incompatible\n");
+                    clean = false;
+                    break;
+                }
+#if SANDSTONE_SSL_BUILD
+                // Initialize loaded SSL in the exec parent on the first generation case.
+                if (!ssl_ready.has_value())
+                    ssl_ready = sandstone_ssl_init_checked();
+#endif
+                auto result = run_generation_case(it->test, *seed, ++case_id, ssl_ready.value_or(false));
+                if (result > TestResult::Passed)
+                    clean = false;
+                else if (result == TestResult::Passed)
+                    clean = generation_write_row(it->test->id, *seed);
+            }
+        }
+        postcleanup_tests();
+        // Only this explicit clean-completion path may publish. Interruption cleanup aborts.
+        clean &= last_signal().signal == 0;
+        int status = print_application_footer(clean ? EXIT_SUCCESS : EXIT_FAILURE, {});
+        status = logging_close_global(status);
+        if (last_signal().signal)
+            status = EXIT_FAILURE;
+        if (status == EXIT_SUCCESS && !generation_commit())
+            status = EX_IOERR;
+        generation_abort();
+        return status;
+    }
     for (auto it = get_first_test(); it != test_set->end(); it = get_next_test(it)) {
         if (lastTestResult != TestResult::Skipped) {
             if (sApp->service_background_scan) {
@@ -1244,7 +1319,12 @@ int main(int argc, char **argv)
             }
         }
 
-        lastTestResult = run_one_test(*it, per_thread_failures);
+#if SANDSTONE_SSL_BUILD
+        // Ordinary exec tests do not need loaded SSL in the parent.
+        if (it->replay && !ssl_ready.has_value())
+            ssl_ready = sandstone_ssl_init_checked();
+#endif
+        lastTestResult = run_one_test(*it, per_thread_failures, ssl_ready.value_or(false));
 
         total_tests_run++;
         if (lastTestResult == TestResult::Failed) {

@@ -219,6 +219,7 @@ framework_files += files(
     'sandstone_data.cpp',
     'sandstone_opts.cpp',
     'sandstone_run.cpp',
+    'sandstone_generation.cpp',
     'sandstone_test_groups.cpp',
     'sandstone_tests.cpp',
     'sandstone_thread.cpp',
@@ -246,6 +247,8 @@ if framework_config.get('SANDSTONE_SSL_BUILD') == 1
                 links: false,
             )
         endif
+        unittests_sources += files('sandstone_ssl.cpp')
+        unittests_deps += [crypto_dep, dl_dep]
     else
         # If we cannot find libcrypto, disable SSL build
         framework_config.set10('SANDSTONE_SSL_BUILD', 0)
@@ -359,6 +362,8 @@ framework_a = static_library(
 )
 
 unittests_sources += files(
+    'random.cpp',
+    'unit-tests/random_tests.cpp',
     'crosscheck_state.cpp',
     'sandstone_chrono.cpp',
     'sandstone_data.cpp',

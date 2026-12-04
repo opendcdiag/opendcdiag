@@ -4,6 +4,11 @@
  */
 
 #include "crosscheck_state.hpp"
+#include "sandstone_config.h"
+
+#if SANDSTONE_SSL_BUILD
+#include "sandstone_ssl.h"
+#endif
 
 #include <set>
 
@@ -15,6 +20,36 @@ std::span<const std::byte> CapturedSlot::bytes() const
     assert(count <= size_t(std::numeric_limits<ptrdiff_t>::max() - 1) / size);
     assert(storage || count == 0);
     return { static_cast<const std::byte *>(storage.get()), count * size };
+}
+
+bool hash_captured_map(const OutputMap &outputs, uint8_t digest[32])
+{
+#if SANDSTONE_SSL_BUILD
+    if (!OpenSSLWorking)
+        return false;
+
+    std::vector<std::byte> stream;
+    auto append_length = [&](uint64_t length) {
+        for (unsigned i = 0; i < 8; ++i) {
+            stream.push_back(std::byte(length & 0xff));
+            length >>= 8;
+        }
+    };
+    for (const auto &[name, slot] : outputs) {
+        append_length(name.size());
+        auto name_bytes = std::as_bytes(std::span(name.data(), name.size()));
+        stream.insert(stream.end(), name_bytes.begin(), name_bytes.end());
+        auto payload = slot.bytes();
+        append_length(payload.size());
+        if (!payload.empty())
+            stream.insert(stream.end(), payload.begin(), payload.end());
+    }
+    return sha256_hash(stream.data(), stream.size(), digest);
+#else
+    (void)outputs;
+    (void)digest;
+    return false;
+#endif
 }
 
 OutputMatch compare_output(const CapturedSlot &expected, const void *actual, size_t count)

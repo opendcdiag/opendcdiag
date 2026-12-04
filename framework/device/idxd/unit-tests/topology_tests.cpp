@@ -35,12 +35,6 @@ wq_info_t make_wq_info_entry(int device_id, int wq_id, accfg_device_type dev_typ
 
 Topology topo_global;
 
-#ifdef __llvm__
-thread_local int thread_num = 0;
-#else
-__thread int thread_num __attribute__((tls_model("initial-exec"))) = 0;
-#endif
-
 #undef log_message_skip
 void log_message_skip(int, SkipCategory, const char*, ...)
 {}

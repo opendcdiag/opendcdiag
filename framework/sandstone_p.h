@@ -173,6 +173,25 @@ struct ChildExitStatus
     struct rusage usage = {};
 };
 
+struct alignas(64) GenerationResult
+{
+    uint64_t case_id = 0;
+    SandstoneCrossCheck::Digest input = {};
+    SandstoneCrossCheck::Digest output = {};
+    bool ready = false;
+    bool all_workers_passed = false;
+    TestResult outcome = TestResult::Skipped;
+    bool complete = false;
+};
+
+bool generation_start(const char *destination);
+int generation_open_log(std::string &path, int flags, int mode);
+bool generation_write_row(const char *name, const std::string &seed);
+bool generation_commit();
+void generation_abort();
+TestResult run_generation_case(const struct test *test, const std::string &seed, uint64_t case_id,
+                               bool ssl_ready);
+
 struct test_group
 {
    const char *id;
@@ -273,6 +292,11 @@ struct TestConfig
     OutputFormat output_format = DefaultOutputFormat;
     uint8_t output_yaml_indent = 0;
     bool log_test_knobs = false;
+    bool has_replay = false;
+    bool has_replay_output = false;
+    bool generating = false;
+    SandstoneCrossCheck::Digest replay_input_digest = {};
+    SandstoneCrossCheck::Digest replay_output_digest = {};
 };
 
 // Isolate variables set during opts parsing into a separate struct.
@@ -314,6 +338,7 @@ struct SandstoneApplicationConfig {
     int total_retest_count = -2;
     int max_test_count = INT_MAX;
     int max_test_loop_count = 0;
+    int generation_cases = 1;
 
     static constexpr int DefaultTemperatureThreshold = -1;
     int thermal_throttle_temp = DefaultTemperatureThreshold;
@@ -340,8 +365,12 @@ struct SandstoneApplication : SandstoneApplicationConfig, public test_the_test_d
 
     HardwareInfo hwinfo;
     SlicePlans slice_plans;
+    int active_slice_count = 1;
     std::vector<test_data_per_thread> user_thread_data;
     SandstoneCrossCheck::CrossCheckState crosscheck_state;
+    std::shared_ptr<const SandstoneCrossCheck::ReplayReference> active_replay;
+    bool generating = false;
+    GenerationResult *generation_result = nullptr;
     PerThreadData::Main *main_thread_data_ptr;  // points to somewhere in the shmem
     PerThreadData::Test *test_thread_data_ptr;  // points to somewhere in the shmem
     SharedMemory *shmem = nullptr;
@@ -427,7 +456,7 @@ struct SandstoneApplication::SharedMemory
     pid_t main_process_pid = 0;
 
     // per-thread & variable length
-    int main_thread_count = 0;
+    int main_thread_count = 0;     // allocated capacity, not the current slice count
     int total_thread_count = 0;
     int total_device_count = 0;
     alignas(64) device_info_t device_info[];         // C99 Flexible Array Member
@@ -443,8 +472,13 @@ struct SandstoneApplication::SharedMemory
 
 inline SandstoneApplication *_sApp() noexcept
 {
+#ifdef SANDSTONE_UNITTESTS
+    static SandstoneApplication *app = new SandstoneApplication;
+    return app;
+#else
     alignas(SandstoneApplication) static std::uint8_t aligned_storage[sizeof(SandstoneApplication)];
     return reinterpret_cast<SandstoneApplication *>(aligned_storage);
+#endif
 }
 
 #define sApp    _sApp()
@@ -483,7 +517,7 @@ inline void SandstoneApplication::select_main_thread(int slice)
 
 template <typename Lambda> static void for_each_main_thread(Lambda &&l, int max_slices = INT_MAX)
 {
-    int count = sApp->is_main_process() ? std::min(sApp->shmem->main_thread_count, max_slices) : 1;
+    int count = sApp->is_main_process() ? std::min(sApp->active_slice_count, max_slices) : 1;
     for (int i = 0; i < count; i++)
         l(sApp->main_thread_data(i), -1 - i);
 }
@@ -491,7 +525,7 @@ template <typename Lambda> static void for_each_main_thread(Lambda &&l, int max_
 template <typename Lambda> static void for_each_test_thread(Lambda &&l, int max_slices = INT_MAX)
 {
     bool is_main_process = sApp->is_main_process();
-    int slices = is_main_process ? std::min(sApp->shmem->main_thread_count, max_slices) : 1;
+    int slices = is_main_process ? std::min(sApp->active_slice_count, max_slices) : 1;
     for (int s = 0; s < slices; s++) {
         auto main_thread = sApp->main_thread_data(s);
 
@@ -666,10 +700,13 @@ extern bool logging_in_test;
 
 void log_message_yaml(int thread_num, char levelchar, const char *yaml);
 void log_message_preformatted(int thread_num, LogLevelVerbosity level, std::string_view msg);
+void logging_report_replay_output(std::string_view description,
+                                  const std::map<std::string, YamlFormatter::SimpleValue> &details);
 int logging_stdout_fd(void);
 void logging_init_global(void);
 void logging_init_global_child();
 int logging_close_global(int exitcode);
+void logging_generation_io_error(const char *operation, int error);
 void logging_print_log_file_name();
 void logging_restricted(LogLevelVerbosity level, const char *fmt, ...);
 void logging_printf(LogLevelVerbosity level, const char *msg, ...) ATTRIBUTE_PRINTF(2, 3);
@@ -698,11 +735,14 @@ void logging_flush(void);
 void logging_init(const struct test *test);
 void logging_init_child_preexec();
 void logging_finish();
-TestResult logging_print_results(std::span<const ChildExitStatus> status, const struct test *test);
+TestResult logging_print_results(std::span<const ChildExitStatus> status, const struct test *test,
+                                 const ChildExitStatus *replay_output_digest_error = nullptr);
 int log_skip_or_print(SkipCategory cat, const char *fmt, ...) ATTRIBUTE_PRINTF(2, 3);
 
 /* random.cpp */
 void random_init_global(const char *argument);
+enum class RandomSeedResult { Success, Invalid, Unavailable };
+RandomSeedResult random_load_seed_checked(std::string_view seed);
 void random_advance_seed() noexcept;
 void random_restore_seed() noexcept;
 std::string random_format_seed();
@@ -720,7 +760,7 @@ ShortDuration test_timeout(ShortDuration regular_duration);
 /* sandstone_run.cpp */
 TestResult child_run(/*nonconst*/ struct test *test, int child_number);
 struct test_cfg_info;
-TestResult run_one_test(const test_cfg_info &test_cfg, PerThreadFailures &per_thread_failures);
+TestResult run_one_test(const test_cfg_info &test_cfg, PerThreadFailures &per_thread_failures, bool ssl_ready);
 const struct test *current_test() noexcept __attribute__((pure));
 
 /* sandstone_ulog.cpp */

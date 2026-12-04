@@ -284,7 +284,7 @@ std::string build_failure_mask_for_topology(const struct test* test)
                 assert((thread >= 0 && thread < thread_count()));
 
                 auto *data = sApp->test_thread_data(thread);
-                if (data->has_failed()) {
+                if (data->has_attributable_failure()) {
                     ++total_fail_count;
                     device_mask += 'X';
                 } else {
