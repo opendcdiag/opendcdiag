@@ -1771,15 +1771,18 @@ int EVP_Digest(const void *data, size_t count, unsigned char *digest, unsigned i
     return 0;
 }
 EOF
-    run env LD_PRELOAD="$library" $SANDSTONE --selftests --disable @postexec -n"$MAX_PROC" \
-        -Y -o - -fexec -vvv --test-list-file "$(replay_fixture lcg1-input)" --max-test-loop-count=1 \
-        --retest-on-failure=2 --ignore-os-errors
-    [[ "$status" -eq 65 ]]
-    [[ "$output" = *"Replay input SHA-256 digest error"* ]]
-    [[ "$output" != *"Replay input mismatch"* && "$output" != *"Replay fixture worker started"* ]]
-    [[ "$output" = *"Replay fixture cleanup retained storage"* ]]
-    [[ "$output" = *"output callback cleanup released captures"* ]]
-    [[ $(grep -c '^ *- test: selftest_replay' <<< "$output") -eq 1 ]]
+    local trap_option
+    for trap_option in '' --ud-on-failure; do
+        run env LD_PRELOAD="$library" $SANDSTONE --selftests --disable @postexec -n"$MAX_PROC" \
+            -Y -o - -fexec -vvv --test-list-file "$(replay_fixture lcg1-input)" --max-test-loop-count=1 \
+            --retest-on-failure=2 --ignore-os-errors ${trap_option:+"$trap_option"}
+        [[ "$status" -eq 65 ]]
+        [[ "$output" = *"Replay input SHA-256 digest error"* ]]
+        [[ "$output" != *"Replay input mismatch"* && "$output" != *"Replay fixture worker started"* ]]
+        [[ "$output" = *"Replay fixture cleanup retained storage"* ]]
+        [[ "$output" = *"output callback cleanup released captures"* ]]
+        [[ $(grep -c '^ *- test: selftest_replay' <<< "$output") -eq 1 ]]
+    done
 }
 
 @test "replay input mismatch reporting survives the message quota" {

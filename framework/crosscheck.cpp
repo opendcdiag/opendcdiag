@@ -159,7 +159,7 @@ bool verify_replay_inputs()
     const auto &expected = sApp->shmem->cfg.replay_input_digest;
     Digest actual;
     if (!hash_captured_map(sApp->crosscheck_state.inputs, actual.data())) {
-        log_error("Replay input SHA-256 digest error");
+        log_message_preformatted(-1, LOG_LEVEL_QUIET, "E> Replay input SHA-256 digest error");
         sApp->main_thread_data()->thread_flags |=
                 uint32_t(PerThreadData::Common::Flag::ReplayActivationRejected);
         return false;
