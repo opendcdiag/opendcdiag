@@ -347,10 +347,11 @@ Common command-line options are:
  --test-list-file <file path>
      Specifies the tests to run in a text file. This will run the tests in the
      order they appear in the file and also allows you to vary the individual
-     test durations. Rows use: test[:duration] [seed=ENGINE:STATE in=SHA256].
-     The seed and input digest must appear together in that order. The digest
-     contains 64 hexadecimal digits. Replay restores the row's seed on every
-     attempt and verifies captured inputs before starting workers.
+     test durations. Rows use: test[:duration] [seed=ENGINE:STATE in=SHA256 [out=SHA256]].
+     The seed and input digest must appear together in that order, optionally
+     followed by the output digest. Digests contain 64 hexadecimal digits.
+     Replay restores the row's seed on every attempt, checks captured inputs
+     before starting workers, and checks recorded outputs after local Cross-Check.
      Blank lines and # comments are allowed. See the User Guide for details.
  --test-list-randomize
      Randomizes the order in which tests are executed.

@@ -175,6 +175,38 @@ bool verify_replay_inputs()
     return false;
 }
 
+static VerificationResult verify_replay_outputs()
+{
+    const auto &expected = sApp->shmem->cfg.replay_output_digest;
+    const auto &thread_outputs = sApp->crosscheck_state.thread_outputs;
+    bool mismatch = false;
+    for (int thread = 0; thread < sApp->thread_count; ++thread) {
+        if (sApp->test_thread_data(thread)->thread_state.load(std::memory_order_relaxed) != thread_succeeded)
+            continue;
+        Digest actual;
+        if (!hash_captured_map(thread_outputs[thread].snapshots, actual.data())) {
+            logging_report_replay_output(
+                    stdprintf("Replay output SHA-256 digest error (test thread %d)", thread),
+                    { { "thread", thread } });
+            return VerificationResult::ReplayOutputDigestError;
+        }
+        if (actual != expected) {
+            auto expected_hex = format_digest(expected);
+            auto actual_hex = format_digest(actual);
+            logging_report_replay_output(
+                    stdprintf("Replay output mismatch: expected %s, actual %s (test thread %d)",
+                              expected_hex.c_str(), actual_hex.c_str(), thread),
+                    { { "thread", thread }, { "expected", expected_hex }, { "actual", actual_hex } });
+            mismatch = true;
+        }
+    }
+    if (mismatch) {
+        sApp->main_thread_data()->thread_flags |= uint32_t(PerThreadData::Common::Flag::ReplayOutputMismatch);
+        return VerificationResult::Failed;
+    }
+    return VerificationResult::Complete;
+}
+
 VerificationResult verify_outputs()
 {
     const auto &state = sApp->crosscheck_state;
@@ -271,7 +303,9 @@ VerificationResult verify_outputs()
     }
     if (has_data_mismatch)
         return VerificationResult::Failed;
-    return has_incompatible_outputs ? VerificationResult::Invalid : VerificationResult::Complete;
+    if (has_incompatible_outputs)
+        return VerificationResult::Invalid;
+    return sApp->shmem->cfg.has_replay_output ? verify_replay_outputs() : VerificationResult::Complete;
 }
 
 } // namespace SandstoneCrossCheck

@@ -272,7 +272,9 @@ struct TestConfig
     uint8_t output_yaml_indent = 0;
     bool log_test_knobs = false;
     bool has_replay = false;
+    bool has_replay_output = false;
     SandstoneCrossCheck::Digest replay_input_digest = {};
+    SandstoneCrossCheck::Digest replay_output_digest = {};
 };
 
 // Isolate variables set during opts parsing into a separate struct.
@@ -668,6 +670,8 @@ extern bool logging_in_test;
 
 void log_message_yaml(int thread_num, char levelchar, const char *yaml);
 void log_message_preformatted(int thread_num, LogLevelVerbosity level, std::string_view msg);
+void logging_report_replay_output(std::string_view description,
+                                  const std::map<std::string, YamlFormatter::SimpleValue> &details);
 int logging_stdout_fd(void);
 void logging_init_global(void);
 void logging_init_global_child();
@@ -700,7 +704,8 @@ void logging_flush(void);
 void logging_init(const struct test *test);
 void logging_init_child_preexec();
 void logging_finish();
-TestResult logging_print_results(std::span<const ChildExitStatus> status, const struct test *test);
+TestResult logging_print_results(std::span<const ChildExitStatus> status, const struct test *test,
+                                 const ChildExitStatus *replay_output_digest_error = nullptr);
 int log_skip_or_print(SkipCategory cat, const char *fmt, ...) ATTRIBUTE_PRINTF(2, 3);
 
 /* random.cpp */

@@ -1511,6 +1511,8 @@ test_list_file() {
         "selftest_replay:default seed=LCG:1 in=$hash" \
         "selftest_replay : 100 seed=Constant:1 in=$hash" \
         "selftest_replay :100 seed=AES:verbatim in=$hash" \
+        "selftest_replay seed=not:an:engine in=$hash out=${hash^^}" \
+        "selftest_replay : 100 seed=LCG:1 in=$hash out=$hash" \
         "selftest_replay: 100 seed=$(printf '%05000d' 1) in=$hash # comment"; do
         printf '\n \t # leading comment\n\t\n%s\nselftest_pass\n' "$row" > "$file"
         declare -A yamldump=()
@@ -1529,7 +1531,11 @@ test_list_file() {
         "seed= in=$hash" "seed=LCG:1 input=$hash" \
         "seed=LCG:1 in=${hash:1}" "seed=LCG:1 in=${hash}0" \
         "seed=LCG:1 in=z${hash:1}" 'seed=LCG:1 in=' \
-        "seed=LCG:1 in=$hash out=$hash" \
+        "out=$hash" "in=$hash out=$hash" "seed=LCG:1 out=$hash" \
+        "seed=LCG:1 out=$hash in=$hash" "seed=LCG:1 in=$hash out=" \
+        "seed=LCG:1 in=$hash out=${hash:1}" "seed=LCG:1 in=$hash out=${hash}0" \
+        "seed=LCG:1 in=$hash out=z${hash:1}" "seed=LCG:1 in=$hash out=$hash extra" \
+        ": 100 seed=LCG:1 in=$hash out=$hash out=$hash" \
         ": 100 seed=LCG:1 in=$hash extra" \
         'foo' ': seed=LCG:1' 'foo : 100' ": 100 : seed=LCG:1 in=$hash"; do
         printf 'selftest_replay %s\n' "$fields" > "$file"
@@ -1605,6 +1611,288 @@ replay_available() {
     [[ "$output" != *"Replay fixture worker started"* ]]
     [[ "$output" = *"Replay fixture cleanup retained storage"* ]]
     [[ "$output" = *"output callback cleanup released captures"* ]]
+}
+
+@test "replay output verification mixed entries and mismatches" {
+    declare -A yamldump
+    replay_available
+    local i
+    replay_run -vvv --test-list-file "$(replay_fixture mixed-output)" --max-test-loop-count=1
+    [[ "$status" -eq 0 ]]
+    test_yaml_numeric /tests@len 'value == 5'
+    for i in 0 1 2 3 4; do test_yaml_regexp /tests/$i/result pass; done
+    test_yaml_regexp /tests/1/test selftest_pass
+    test_yaml_regexp /tests/0/state/seed 'LCG:1'
+    test_yaml_regexp /tests/3/state/seed 'LCG:2'
+    test_yaml_regexp /tests/4/state/seed 'LCG:2'
+    [[ "$output" != *"Replay output mismatch"* ]]
+
+    local file=$(mktempfile replay.XXXXXX)
+    sed 's/out=9/out=0/' "$(replay_fixture lcg1-output)" > "$file"
+    replay_run -vvv -n1 --test-list-file "$file" --max-test-loop-count=1 --ud-on-failure
+    [[ "$status" -eq 1 ]]
+    test_yaml_regexp /tests/0/result fail
+    [[ "$output" = *"Replay fixture worker started"* ]]
+    [[ "$output" = *"Replay output mismatch: expected 0aca"*"actual 9aca"* ]]
+    [[ "$output" != *"output failure callback fired"* ]]
+    [[ "$output" = *"output callback cleanup released captures"* ]]
+    if [[ "$SANDSTONE_DEVICE_TYPE" = CPU ]]; then
+        test_yaml_regexp /tests/0/fail/cpu-mask None
+    else
+        test_yaml_absent /tests/0/fail/cpu-mask
+    fi
+    test_yaml_absent /tests/0/fail/dev-mask
+
+    replay_run -vvv -n1 --no-slicing --test-list-file "$file" --retest-on-failure=2 --max-test-loop-count=1
+    [[ "$status" -eq 1 ]]
+    test_yaml_numeric /tests@len 'value == 3'
+    for i in 0 1 2; do
+        test_yaml_regexp /tests/$i/result fail
+        test_yaml_regexp /tests/$i/state/seed 'LCG:1'
+    done
+    [[ $(grep -c 'Replay output mismatch: expected 0aca.*actual 9aca' "$outputfile") -eq 3 ]]
+}
+
+@test "replay verifies output on a later fracture and on a retry after a worker failure" {
+    declare -A yamldump
+    replay_available
+    local file=$(mktempfile replay.XXXXXX)
+    # The fixture caps each fracture at two loops and only changes output after the first.
+    sed 's/selftest_replay:10/selftest_replay:10000/' "$(replay_fixture lcg1-output)" > "$file"
+    replay_run -vvv -n1 --no-slicing --test-list-file "$file" -O selftest_replay.later=1
+    [[ "$status" -eq 1 ]]
+    test_yaml_numeric /tests@len 'value == 2'
+    test_yaml_regexp /tests/0/result pass
+    test_yaml_regexp /tests/1/result fail
+    test_yaml_numeric /tests/1/state/iteration 'value == 1'
+    test_yaml_regexp /tests/1/state/retry False
+    test_yaml_regexp /tests/1/state/seed 'LCG:1'
+    [[ $(grep -c 'Replay output mismatch: expected 9aca.*actual cde1' "$outputfile") -eq 1 ]]
+
+    replay_run -vvv -n1 --no-slicing --test-list-file "$(replay_fixture lcg1-output)" \
+        --max-test-loop-count=1 --retest-on-failure=1 --total-retest-on-failure=1 \
+        -O selftest_replay.worker=retry_output
+    [[ "$status" -eq 1 ]]
+    test_yaml_numeric /tests@len 'value == 2'
+    test_yaml_regexp /tests/0/result fail
+    test_yaml_regexp /tests/1/result fail
+    test_yaml_regexp /tests/0/state/retry False
+    test_yaml_regexp /tests/1/state/retry True
+    test_yaml_regexp /tests/1/state/seed 'LCG:1'
+    [[ $(grep -c 'Replay output mismatch: expected 9aca.*actual cde1' "$outputfile") -eq 1 ]]
+}
+
+@test "replay verifies output in a non-first exec slice" {
+    [[ "$SANDSTONE_DEVICE_TYPE" = CPU ]] || skip "Tests specific to CPU"
+    declare -A yamldump
+    replay_available -fexec
+    local -a args=(-fexec -vvv --max-cores-per-slice=1 --max-test-loop-count=1
+                   --test-list-file "$(replay_fixture lcg1-output)")
+    replay_run "${args[@]}"
+    [[ "$status" -eq 0 ]]
+    test_yaml_regexp /tests/0/result pass
+    [[ $(grep -c 'Replay fixture worker started' "$outputfile") -eq ${yamldump[/cpu-info@len]} ]]
+    (( yamldump[/test-plans/heuristic@len] > 1 )) || skip "Requires two slices"
+
+    replay_run "${args[@]}" -O selftest_replay.nonfirst_slice=1
+    [[ "$status" -eq 1 ]]
+    test_yaml_regexp /tests/0/result fail
+    test_yaml_regexp /tests/0/fail/cpu-mask None
+    [[ "$output" = *"Replay output mismatch: expected 9aca"*"actual cde1"* ]]
+}
+
+@test "replay output mismatch does not add to a sibling slice's CPU failure mask" {
+    replay_require_direct_exec_slices
+    declare -A yamldump
+    replay_available -fexec
+    local -a args=(-fexec -vvv --max-cores-per-slice=1 --max-test-loop-count=1
+                   --test-list-file "$(replay_fixture lcg1-output)")
+    # Exec passes test knobs as trailing key/value pairs. Fail one test thread in slice 0.
+    local wrapper='if [ "$2" -eq 0 ]; then
+                       set -- "$@" selftest_replay.worker failure selftest_replay.bad_worker 0
+                   fi; exec "$0" "$@"'
+    args+=(--wrapper-script "$wrapper")
+
+    replay_run "${args[@]}"
+    [[ "$status" -eq 1 ]]
+    (( yamldump[/test-plans/heuristic@len] > 1 )) || skip "Requires two slices"
+    test_yaml_regexp /tests/0/result fail
+    test_yaml_expr /tests/0/fail/cpu-mask != None
+    [[ "$output" = *"Replay fixture worker failure"* && "$output" != *"Replay output mismatch"* ]]
+    local failure_mask=${yamldump[/tests/0/fail/cpu-mask]}
+
+    replay_run "${args[@]}" -O selftest_replay.nonfirst_slice=1
+    [[ "$status" -eq 1 ]]
+    test_yaml_regexp /tests/0/result fail
+    test_yaml_expr /tests/0/fail/cpu-mask = "$failure_mask"
+    [[ "$output" = *"Replay fixture worker failure"* ]]
+    [[ "$output" = *"Replay output mismatch: expected 9aca"*"actual cde1"* ]]
+}
+
+@test "replay output list selection cycles and randomization retain independent references" {
+    declare -A yamldump
+    replay_available
+    local file=$(mktempfile replay.XXXXXX) i count=0
+    sed 's/out=04DA/out=F4DA/' "$(replay_fixture mixed-output)" > "$file"
+    local -a args=(-vvv -n1 --test-list-file "$file" --max-test-loop-count=1)
+    replay_run "${args[@]}" --disable selftest_pass
+    [[ "$status" -eq 1 ]]
+    test_yaml_numeric /tests@len 'value == 4'
+    test_yaml_regexp /tests/2/state/seed 'LCG:2'
+    test_yaml_regexp /tests/2/result pass
+    test_yaml_regexp /tests/3/result fail
+    [[ $(grep -c 'Replay output mismatch: expected f4da.*actual 04da' "$outputfile") -eq 1 ]]
+
+    replay_run "${args[@]}" -e selftest_pass
+    [[ "$status" -eq 1 ]]
+    test_yaml_numeric /tests@len 'value == 6'
+    test_yaml_regexp /tests/0/test selftest_pass
+    test_yaml_regexp /tests/4/result pass
+    test_yaml_regexp /tests/5/result fail
+    [[ $(grep -c 'Replay output mismatch: expected f4da.*actual 04da' "$outputfile") -eq 1 ]]
+
+    replay_run "${args[@]}" -T 10s --max-test-count=10
+    [[ "$status" -eq 1 ]]
+    test_yaml_numeric /tests@len 'value == 10'
+    for i in 0 5; do
+        test_yaml_regexp /tests/$i/state/seed 'LCG:1'
+        test_yaml_regexp /tests/$((i+1))/test selftest_pass
+        test_yaml_regexp /tests/$((i+3))/result pass
+        test_yaml_regexp /tests/$((i+4))/result fail
+    done
+    [[ $(grep -c 'Replay output mismatch: expected f4da.*actual 04da' "$outputfile") -eq 2 ]]
+
+    replay_run "${args[@]}" --test-list-randomize -s LCG:17
+    [[ "$status" -eq 1 ]]
+    test_yaml_numeric /tests@len 'value == 5'
+    for i in 0 1 2 3 4; do
+        case ${yamldump[/tests/$i/result]} in
+            fail) test_yaml_regexp /tests/$i/state/seed 'LCG:2'; ((++count));;
+            pass) ;;
+            *) return 1;;
+        esac
+    done
+    [[ "$count" -eq 1 ]]
+    [[ $(grep -c 'Replay output mismatch: expected f4da.*actual 04da' "$outputfile") -eq 1 ]]
+}
+
+@test "replay worker outcomes and local crosscheck comparisons precede output hashes" {
+    declare -A yamldump
+    replay_available
+    local file=$(mktempfile replay.XXXXXX) outcome
+    sed 's/out=9/out=0/' "$(replay_fixture lcg1-output)" > "$file"
+    for outcome in skip skip_flag error error_flag return_failure negative failure; do
+        replay_run -vvv -n1 --test-list-file "$file" --max-test-loop-count=1 -O "selftest_replay.worker=$outcome"
+        [[ "$output" != *"Replay output mismatch"* ]]
+        if [[ "$outcome" = skip* || "$outcome" = negative ]]; then
+            [[ "$status" -eq 0 ]]
+            test_yaml_regexp /tests/0/result skip
+        else
+            [[ "$status" -eq 1 ]]
+            test_yaml_regexp /tests/0/result fail
+        fi
+    done
+    if [[ "$SANDSTONE_DEVICE_TYPE" = CPU ]] && ((MAX_PROC >= 2)); then
+        replay_run -vvv -n2 --no-slicing --test-list-file "$file" --max-test-loop-count=1 -O selftest_replay.bad=1
+        [[ "$status" -eq 1 ]]
+        [[ "$output" = *"no strict majority; conflicting peer"* ]]
+        [[ "$output" != *"Replay output mismatch"* ]]
+    fi
+    local -a args=(-vvv -n1 --test-list-file "$file" --max-test-loop-count=1)
+    replay_run "${args[@]}" -O selftest_replay.init_output=1 -O selftest_replay.bad=1
+    [[ "$status" -eq 1 ]]
+    [[ "$output" = *"later submission vs first submission"* ]]
+    [[ "$output" != *"Replay output mismatch"* ]]
+    replay_run "${args[@]}" -O selftest_replay.bad=2
+    [[ "$status" -eq 1 ]]
+    [[ "$output" = *"later submission vs first submission"* ]]
+    [[ "$output" != *"Replay output mismatch"* ]]
+}
+
+@test "replay empty output map matches empty reference and rejects non-empty reference" {
+    declare -A yamldump
+    replay_available
+    local file=$(mktempfile replay.XXXXXX)
+    local empty=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+    local nonempty=9aca28350bde09ca70545d40172fea843a0369784c8f618c1af56a170dbadc8e
+    printf 'selftest_pass seed=LCG:1 in=%s out=%s\n' "$empty" "$empty" > "$file"
+    replay_run -vvv --test-list-file "$file" --max-test-loop-count=1
+    [[ "$status" -eq 0 ]]
+    test_yaml_regexp /tests/0/result pass
+    [[ "$output" != *"Replay input mismatch"* && "$output" != *"Replay output mismatch"* ]]
+
+    printf 'selftest_pass seed=LCG:1 in=%s out=%s\n' "$empty" "$nonempty" > "$file"
+    replay_run -vvv --test-list-file "$file" --max-test-loop-count=1
+    [[ "$status" -eq 1 ]]
+    test_yaml_regexp /tests/0/result fail
+    [[ "$output" = *"Replay output mismatch: expected $nonempty, actual $empty"* ]]
+
+    replay_run -vvv -n1 --test-list-file "$(replay_fixture lcg1-output)" --max-test-loop-count=1 \
+        -O selftest_replay.init_output=1 -O selftest_replay.missing=1
+    [[ "$status" -eq 0 ]]
+    test_yaml_regexp /tests/0/result pass
+}
+
+@test "replay compares all keys in name order regardless of submission order" {
+    declare -A yamldump
+    replay_available
+    local -a args=(-vvv -n1 --max-test-loop-count=1 --test-list-file "$(replay_fixture lcg1-output-multi)")
+    replay_run "${args[@]}" -O selftest_replay.two_names=1
+    [[ "$status" -eq 0 ]]
+    test_yaml_regexp /tests/0/result pass
+
+    replay_run "${args[@]}"
+    [[ "$status" -eq 1 ]]
+    test_yaml_regexp /tests/0/result fail
+    [[ "$output" = *"Replay output mismatch: expected 5f7f"*"actual 9aca"* ]]
+}
+
+@test "replay rejects a successful empty worker alongside a matching worker" {
+    ((MAX_PROC >= 2)) || skip "Requires two selected CPUs"
+    declare -A yamldump
+    replay_available
+    replay_run -vvv -n2 --no-slicing --test-list-file "$(replay_fixture lcg1-output)" \
+        --max-test-loop-count=1 -O selftest_replay.missing=1 -O selftest_replay.bad_worker=1
+    [[ "$status" -eq 1 ]]
+    test_yaml_regexp /tests/0/result fail
+    if [[ "$SANDSTONE_DEVICE_TYPE" = CPU ]]; then
+        test_yaml_regexp /tests/0/fail/cpu-mask None
+    else
+        test_yaml_absent /tests/0/fail/cpu-mask
+    fi
+    [[ $(grep -c 'Replay fixture worker started' "$outputfile") -eq 2 ]]
+    [[ $(grep -c 'Replay output mismatch' "$outputfile") -eq 1 ]]
+    [[ "$output" = *"Replay output mismatch"*"actual e3b0c442"*"(test thread 1)"* ]]
+    [[ "$output" != *"output failure callback fired"* ]]
+}
+
+@test "replay ignores a skipped worker's additional output key alongside a matching worker" {
+    ((MAX_PROC >= 2)) || skip "Requires two selected CPUs"
+    declare -A yamldump
+    replay_available
+    replay_run -vvv -n2 --no-slicing --test-list-file "$(replay_fixture lcg1-output)" \
+        --max-test-loop-count=1 -O selftest_replay.worker=skip_with_output -O selftest_replay.bad_worker=1
+    [[ "$status" -eq 0 ]]
+    test_yaml_regexp /tests/0/result pass
+    [[ $(grep -c 'Replay fixture worker started' "$outputfile") -eq 2 ]]
+    [[ "$output" = *"Replay fixture worker skip"* && "$output" != *"Replay output mismatch"* ]]
+}
+
+@test "replay genuinely nonreturning workers retain timeout instead of output hash mismatch" {
+    declare -A yamldump
+    replay_available -fexec
+    local mode file=$(mktempfile replay.XXXXXX)
+    local -a modes=(-fexec)
+    if ! $is_windows; then modes+=(-fyes); fi
+    sed 's/out=9/out=0/' "$(replay_fixture lcg1-output)" > "$file"
+    for mode in "${modes[@]}"; do
+        replay_run "$mode" -vvv -n1 --test-list-file "$file" --timeout=2s --on-hang=kill \
+            --on-crash=kill -O selftest_replay.worker=freeze
+        [[ "$status" -eq 2 ]]
+        test_yaml_regexp /tests/0/result 'timed out'
+        [[ "$output" = *"Replay fixture worker started"* ]]
+        [[ "$output" != *"Replay output mismatch"* ]]
+    done
 }
 
 @test "replay fractures retries headers and slices retain the row seed" {
@@ -1727,20 +2015,35 @@ replay_available() {
     [[ "$output" != *"Replay fixture init"* && "$output" != *"Replay fixture worker started"* ]]
 }
 
-@test "replay input digest-call errors are not data mismatches" {
+replay_digest_error_library() {
     if $is_windows; then skip "Requires Linux LD_PRELOAD"; fi
     replay_available
     if ! ldd "$SANDSTONE_BIN" | grep -q libcrypto; then skip "Requires linked SSL mode"; fi
     command -v cc >/dev/null || skip "Requires a C compiler for a digest-error fixture"
-    local library="$BATS_TEST_TMPDIR/digest-error.so"
-    cc -shared -fPIC -x c -o "$library" - <<'EOF'
+    cc -shared -fPIC -x c -o "$1" - -ldl <<'EOF'
+#define _GNU_SOURCE
+#include <dlfcn.h>
 #include <openssl/evp.h>
+#include <stdlib.h>
+#include <string.h>
 int EVP_Digest(const void *data, size_t count, unsigned char *digest, unsigned int *size,
                const EVP_MD *type, ENGINE *engine)
 {
-    return 0;
+    static const char name[] = "replay_output";
+    /* Match the fixture's single output frame, not the order of digest calls. */
+    if (!getenv("REPLAY_DIGEST_OUTPUT") ||
+            (count == 16 + sizeof(name) && memcmp((const char *)data + 8, name, sizeof(name) - 1) == 0))
+        return 0;
+    int (*real_digest)(const void *, size_t, unsigned char *, unsigned int *, const EVP_MD *, ENGINE *);
+    real_digest = dlsym(RTLD_NEXT, "EVP_Digest");
+    return real_digest(data, count, digest, size, type, engine);
 }
 EOF
+}
+
+@test "replay input digest-call errors are not data mismatches" {
+    local library="$BATS_TEST_TMPDIR/digest-error.so"
+    replay_digest_error_library "$library"
     local trap_option
     for trap_option in '' --ud-on-failure; do
         run env LD_PRELOAD="$library" $SANDSTONE --selftests --disable @postexec -n"$MAX_PROC" \
@@ -1752,6 +2055,104 @@ EOF
         [[ "$output" = *"Replay fixture cleanup retained storage"* ]]
         [[ "$output" = *"output callback cleanup released captures"* ]]
         [[ $(grep -c '^ *- test: selftest_replay' <<< "$output") -eq 1 ]]
+    done
+}
+
+replay_assert_output_digest_error() {
+    [[ "$status" -eq 65 ]]
+    [[ "$output" = *"Replay output SHA-256 digest error (test thread "* ]]
+    [[ "$output" = *"Replay fixture worker started"* ]]
+    [[ "$output" = *"Replay fixture cleanup retained storage"* ]]
+    [[ "$output" = *"output callback cleanup released captures"* ]]
+    [[ "$output" != *"Replay output mismatch"* && "$output" != *"output failure callback fired"* ]]
+}
+
+replay_assert_output_digest_yaml() {
+    [[ "$output" = *"result: operating system error"*"code: 65, reason: 'Replay output SHA-256 digest error'"* ]]
+    [[ $(grep -c '^ *- test: selftest_replay' <<< "$output") -eq 1 ]]
+    local report="$BATS_TEST_TMPDIR/replay-output-digest-error.yaml"
+    printf '%s\n' "$output" > "$report"
+    python3 "$BATS_TEST_COMMONDIR/yamltest.py" "$report" "$SANDSTONE_DEVICE_TYPE"
+}
+
+@test "replay output digest-call errors are not data mismatches" {
+    local library="$BATS_TEST_TMPDIR/digest-error.so"
+    replay_digest_error_library "$library"
+    run env LD_PRELOAD="$library" REPLAY_DIGEST_OUTPUT=1 $SANDSTONE --selftests --disable @postexec \
+        -n1 -Y -o - -vvv --test-list-file "$(replay_fixture lcg1-output)" \
+        --max-messages=100 --max-test-loop-count=1 --retest-on-failure=2 --ignore-os-errors --ud-on-failure \
+        -O selftest_replay.cleanup=skip
+    replay_assert_output_digest_error
+    replay_assert_output_digest_yaml
+    [[ "$output" = *"Replay fixture cleanup skip"* ]]
+}
+
+replay_require_direct_exec_slices() {
+    [[ "$SANDSTONE_DEVICE_TYPE" = CPU ]] || skip "Tests specific to CPU"
+    if $is_windows; then skip "Requires a POSIX exec wrapper"; fi
+    if [[ "$SANDSTONE" != "$SANDSTONE_BIN" && "$SANDSTONE" != "$SANDSTONE_BIN "* ]]; then
+        skip "Not executing directly (executing '$SANDSTONE')"
+    fi
+}
+
+@test "replay output digest error takes precedence over another exec slice's OS error" {
+    replay_require_direct_exec_slices
+    declare -A yamldump
+    local library="$BATS_TEST_TMPDIR/digest-error.so"
+    replay_digest_error_library "$library"
+    local -a args=(-fexec -vvv --max-cores-per-slice=1 --max-test-loop-count=1
+                   --test-list-file "$(replay_fixture lcg1-output)")
+    replay_run "${args[@]}"
+    [[ "$status" -eq 0 ]]
+    (( yamldump[/test-plans/heuristic@len] > 1 )) || skip "Requires two slices"
+
+    local ignore
+    for ignore in '' --ignore-os-errors; do
+        run env LD_PRELOAD="$library" REPLAY_DIGEST_OUTPUT=1 $SANDSTONE \
+            --selftests --disable @postexec -n"$MAX_PROC" -Y -o - \
+            "${args[@]}" --max-messages=100 --timeout=20s --retest-on-failure=2 \
+            --wrapper-script 'if [ "$2" -eq 0 ]; then exit 69; fi; exec "$0" "$@"' ${ignore:+"$ignore"}
+        replay_assert_output_digest_error
+        replay_assert_output_digest_yaml
+    done
+}
+
+@test "replay reports both exec activation rejection and output digest error" {
+    replay_require_direct_exec_slices
+    declare -A yamldump
+    local library="$BATS_TEST_TMPDIR/digest-error.so"
+    replay_digest_error_library "$library"
+    local -a args=(-fexec -vvv --max-cores-per-slice=1 --max-test-loop-count=1
+                   --test-list-file "$(replay_fixture lcg1-output)")
+    replay_run "${args[@]}"
+    [[ "$status" -eq 0 ]]
+    (( yamldump[/test-plans/heuristic@len] > 1 )) || skip "Requires two slices"
+
+    local bad_seed_slice format
+    local wrapper='if [ "$2" -eq "$REPLAY_BAD_SEED_SLICE" ]; then
+                       child=$1 slice=$2 range=$3 test=$4
+                       shift 5
+                       set -- "$child" "$slice" "$range" "$test" "LCG:0" "$@"
+                   elif [ "$2" -eq "$((1 - REPLAY_BAD_SEED_SLICE))" ]; then
+                       export LD_PRELOAD="$REPLAY_DIGEST_LIBRARY" REPLAY_DIGEST_OUTPUT=1
+                   fi
+                   exec "$0" "$@"'
+    for bad_seed_slice in 0 1; do
+        for format in yaml tap; do
+            run env REPLAY_BAD_SEED_SLICE="$bad_seed_slice" REPLAY_DIGEST_LIBRARY="$library" $SANDSTONE \
+                --selftests --disable @postexec -n"$MAX_PROC" --output-format="$format" -o - \
+                "${args[@]}" --max-messages=100 --timeout=20s --retest-on-failure=2 \
+                --ignore-os-errors --ud-on-failure --wrapper-script "$wrapper"
+            replay_assert_output_digest_error
+            [[ "$output" = *"Replay child seed/reference activation error"* ]]
+            if [[ "$format" = yaml ]]; then
+                replay_assert_output_digest_yaml
+            else
+                local tap_status='^(\[[[:space:]0-9.]+\] )?'
+                [[ $(grep -cE "${tap_status}not ok +[0-9]+ selftest_replay +# Replay output SHA-256 digest error[[:space:]]*$" <<< "$output") -eq 1 ]]
+                [[ $(grep -cE "${tap_status}(not )?ok +[0-9]+ selftest_replay([[:space:]]|$)" <<< "$output") -eq 1 ]]
+            fi
+        done
     done
 }
 
@@ -1866,6 +2267,53 @@ EOF
         [[ $(grep -c '^ *- test: selftest_replay$' <<< "$output") -eq 1 ]]
         grep -F 'result: operating system error' <<< "$output"
     fi
+}
+
+@test "replay output mismatch survives an ignored OS error in another exec slice" {
+    replay_require_direct_exec_slices
+    declare -A yamldump
+    replay_available -fexec
+    local -a args=(-fexec -vvv --max-cores-per-slice=1 --max-test-loop-count=1)
+    replay_run "${args[@]}" --test-list-file "$(replay_fixture lcg1-output)"
+    [[ "$status" -eq 0 ]]
+    (( yamldump[/test-plans/heuristic@len] > 1 )) || skip "Requires two slices"
+
+    local file=$(mktempfile replay.XXXXXX)
+    sed 's/out=9/out=0/' "$(replay_fixture lcg1-output)" > "$file"
+    args+=(--test-list-file "$file" --wrapper-script \
+        'if [ "$4" = selftest_replay ] && [ "$2" -eq 1 ]; then exit 69; fi; exec "$0" "$@"')
+
+    replay_run "${args[@]}" --ignore-os-errors
+    [[ "$status" -eq 1 ]]
+    test_yaml_regexp /exit fail
+    test_yaml_regexp /tests/0/result fail
+    test_yaml_absent /tests/0/result-details
+    test_yaml_regexp /tests/0/fail/cpu-mask None
+    [[ "$output" = *"Replay output mismatch"* ]]
+
+    replay_run "${args[@]}"
+    [[ "$status" -eq 2 ]]
+    test_yaml_regexp /tests/0/result 'operating system error'
+    test_yaml_numeric /tests/0/result-details/code 'value == 69'
+    [[ "$output" = *"Replay output mismatch"* ]]
+
+    # The slice that exits before initialization must not inherit failures from the previous row.
+    printf 'selftest_fail\n' > "$file"
+    sed 's/out=9/out=0/' "$(replay_fixture lcg1-output)" >> "$file"
+    replay_run "${args[@]}" --ignore-os-errors
+    [[ "$status" -eq 1 ]]
+    test_yaml_regexp /tests/0/result fail
+    test_yaml_expr /tests/0/fail/cpu-mask != None
+    test_yaml_regexp /tests/1/result fail
+    test_yaml_regexp /tests/1/fail/cpu-mask None
+
+    replay_run "${args[@]}"
+    [[ "$status" -eq 2 ]]
+    test_yaml_regexp /tests/0/result fail
+    test_yaml_expr /tests/0/fail/cpu-mask != None
+    test_yaml_regexp /tests/1/result 'operating system error'
+    test_yaml_numeric /tests/1/result-details/code 'value == 69'
+    test_yaml_regexp /tests/1/fail/cpu-mask None
 }
 
 @test "replay no-fork entries isolate state after rejected skipped and errored initialization" {

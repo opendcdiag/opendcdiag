@@ -16,6 +16,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -34,6 +35,7 @@ using Digest = std::array<uint8_t, 32>;
 struct ReplayReference {
     std::string seed;
     Digest input;
+    std::optional<Digest> output;
 };
 
 bool decode_digest(std::string_view text, Digest &digest);

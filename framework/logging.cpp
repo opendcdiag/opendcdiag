@@ -1530,6 +1530,17 @@ void log_yaml(char levelchar, std::string_view description,
         logging_run_callback();
 }
 
+void logging_report_replay_output(std::string_view description,
+                                  const std::map<std::string, YamlFormatter::SimpleValue> &details)
+{
+    if (current_output_format() == SandstoneApplication::OutputFormat::no_output)
+        return;
+
+    // A reference comparison does not implicate a thread or run its failure callback.
+    log_message_for_thread(sApp->main_thread_data(), LogTypes::RawYaml, LOG_LEVEL_QUIET,
+                           '\n', description, '\n', format_yaml(details));
+}
+
 void logging_mark_knob_used(std::string_view key, YamlFormatter::SimpleValue value, KnobOrigin origin)
 {
     if (current_output_format() == SandstoneApplication::OutputFormat::no_output)
@@ -1780,12 +1791,24 @@ bool AbstractLogger::slice_has_ignorable_os_error(size_t slice) const
     return is_ignorable_os_error(slices[slice].result) && !slice_rejected_replay(slice);
 }
 
-inline AbstractLogger::AbstractLogger(const struct test *test, std::span<const ChildExitStatus> state_)
+inline AbstractLogger::AbstractLogger(const struct test *test, std::span<const ChildExitStatus> state_,
+                                     const ChildExitStatus *replay_output_digest_error)
     : test(test),
       slices(state_),
-      childExitStatus(find_most_serious_result(state_)),
-      testResult(childExitStatus.result)
+      childExitStatus(replay_output_digest_error ? *replay_output_digest_error : find_most_serious_result(state_)),
+      testResult(childExitStatus.result),
+      has_replay_output_digest_error(bool(replay_output_digest_error))
 {
+    // A controlled Replay digest error takes precedence over ordinary slice results.
+    if (has_replay_output_digest_error)
+        return;
+
+    if (sApp->shmem->cfg.has_replay_output && testResult >= TestResult::Failed) {
+        for_each_main_thread([&](PerThreadData::Main *data, int) {
+            has_replay_output_mismatch |= bool(data->thread_flags & PerThreadData::Common::Flag::ReplayOutputMismatch);
+        }, slices.size());
+    }
+
     if (sApp->ignore_os_errors && is_ignorable_os_error(testResult)) {
         bool completed_failure = false;
         bool has_ignorable_error = false;
@@ -1970,6 +1993,8 @@ LogLevelVerbosity AbstractLogger::loglevel() const
 
 bool AbstractLogger::should_print_fail_info() const
 {
+    if (has_replay_output_digest_error)
+        return false;
     switch (testResult) {
     case TestResult::Skipped:
     case TestResult::Passed:
@@ -2026,6 +2051,13 @@ bool AbstractLogger::should_print_fail_info() const
     return "unknown error";
 }
 
+std::string AbstractLogger::operating_system_error_reason() const
+{
+    if (has_replay_output_digest_error)
+        return "Replay output SHA-256 digest error";
+    return std::string("Operating system error: ") + sysexit_reason(childExitStatus);
+}
+
 static bool crosscheck_has_no_majority(int max_slices)
 {
     bool result = false;
@@ -2061,15 +2093,23 @@ std::string YamlLogger::fail_info_details()
 
     result.reserve(strlen("  fail: { cpu-mask: '', time-to-fail: , seed: '' }\n") +
                    seed.size() + time.size() + fail_mask.size());
+    result += "  fail: {";
+    bool print_mask = !has_replay_output_mismatch || !fail_mask.empty();
 #if SANDSTONE_DEVICE_CPU
-    result += "  fail: { cpu-mask: ";
+    // The CPU YAML schema requires the key; TAP has no such requirement.
+    print_mask |= current_output_format() == SandstoneApplication::OutputFormat::yaml;
+    const char *mask_key = " cpu-mask: ";
 #else
-    result += "  fail: { dev-mask: "; // keep it 3 letters
+    const char *mask_key = " dev-mask: "; // keep it 3 letters
 #endif
-    add_value(fail_mask, '\'');
+    if (print_mask) {
+        result += mask_key;
+        add_value(fail_mask, '\'');
+        result += ',';
+    }
     if (crosscheck_has_no_majority(slices.size()))
-        result += ", crosscheck-no-majority: true";
-    result += ", time-to-fail: ";
+        result += " crosscheck-no-majority: true,";
+    result += " time-to-fail: ";
     add_value(time, '\0');
     result += ", seed: ";
     add_value(seed, '\'');
@@ -2367,8 +2407,7 @@ void YamlLogger::print_result_line()
         return logging_printf(loglevel, "  result: interrupted\n");
     case TestResult::OperatingSystemError:
         logging_printf(loglevel, "  result: operating system error\n");
-        reason = "Operating system error: ";
-        reason += sysexit_reason(childExitStatus);
+        reason = operating_system_error_reason();
         break;
     case TestResult::CoreDumped:
         coredumped = true;
@@ -2380,7 +2419,7 @@ void YamlLogger::print_result_line()
         crashed = true;
         break;
     }
-    assert(should_print_fail_info());
+    assert(has_replay_output_digest_error || should_print_fail_info());
 
     // format the code for us first
     char code[std::numeric_limits<unsigned>::digits10 + 2]; // sufficient for 0x + hex too
@@ -2594,7 +2633,8 @@ void YamlLogger::print_tests_header(TestHeaderTime mode)
 
 /// prints the results from running the test \c{test} (test number \c{tc})
 /// and returns the effective test result
-TestResult logging_print_results(std::span<const ChildExitStatus> status, const struct test *test)
+TestResult logging_print_results(std::span<const ChildExitStatus> status, const struct test *test,
+                                 const ChildExitStatus *replay_output_digest_error)
 {
 #if !SANDSTONE_LOGGING_YAML_ONLY
     if ((current_output_format() == SandstoneApplication::OutputFormat::key_value
@@ -2611,13 +2651,13 @@ TestResult logging_print_results(std::span<const ChildExitStatus> status, const 
         __builtin_unreachable();
 #else
     case SandstoneApplication::OutputFormat::key_value: {
-        KeyValuePairLogger l(test, status);
+        KeyValuePairLogger l(test, status, replay_output_digest_error);
         l.print(sApp->current_test_count);
         return l.testResult;
     }
 
     case SandstoneApplication::OutputFormat::tap: {
-        TapFormatLogger l(test, status);
+        TapFormatLogger l(test, status, replay_output_digest_error);
         l.print(sApp->current_test_count);
         return l.testResult;
     }
@@ -2627,7 +2667,7 @@ TestResult logging_print_results(std::span<const ChildExitStatus> status, const 
 #if SANDSTONE_NO_LOGGING
         __builtin_unreachable();
 #endif
-        YamlLogger l(test, status);
+        YamlLogger l(test, status, replay_output_digest_error);
         l.print();
         return l.testResult;
     }
@@ -2636,7 +2676,7 @@ TestResult logging_print_results(std::span<const ChildExitStatus> status, const 
         break;
     }
 
-    return AbstractLogger(test, status).testResult;
+    return AbstractLogger(test, status, replay_output_digest_error).testResult;
 }
 
 /// Logs a skip reason during test execution; outside tests, prints a quiet message instead.

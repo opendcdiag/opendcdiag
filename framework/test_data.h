@@ -57,6 +57,8 @@ struct Common
         CrossCheckNoMajority = 0x0020,
         ReplayActivationRejected = 0x0040,
         UnfinishedIgnoredFailure = 0x0080, // keep diagnostics, but not device attribution
+        ReplayOutputMismatch = 0x0100,
+        ReplayOutputDigestError = 0x0200,
     };
     uint32_t thread_flags;
     friend constexpr inline uint32_t operator|(Flag f1, Flag f2)

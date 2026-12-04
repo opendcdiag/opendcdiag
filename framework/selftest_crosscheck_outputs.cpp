@@ -15,6 +15,7 @@
 #include <cerrno>
 #include <cinttypes>
 #include <chrono>
+#include <climits>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -93,11 +94,19 @@ std::array<long double, 3> long_double_values()
 
 namespace {
 CROSSCHECK_INPUT(replay_input, uint8_t);
+CROSSCHECK_OUTPUT(replay_output, uint8_t);
+CROSSCHECK_OUTPUT(replay_extra, uint8_t);
 
 struct ReplayFixtureConfig {
     std::string init;
     std::string worker;
     std::string cleanup;
+    bool missing;
+    unsigned bad;
+    bool init_output;
+    unsigned bad_worker;
+    bool two_names;
+    bool change_output;
 } replay_fixture_config;
 unsigned replay_init_count = 0;
 
@@ -119,6 +128,12 @@ int replay_outcome(std::string_view outcome, const char *phase)
         _exit(EX_DATAERR);
     if (outcome == "exit69")
         _exit(EX_UNAVAILABLE);
+    if (outcome == "freeze") {
+        for (;;)
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
+    if (outcome == "failure")
+        report_fail_msg("Replay fixture %s failure", phase);
     return EXIT_SUCCESS;
 }
 } // namespace
@@ -129,26 +144,64 @@ static int selftest_replay_init(struct test *test)
         get_testspecific_knob_value_string(test, "init", "pass"),
         get_testspecific_knob_value_string(test, "worker", "pass"),
         get_testspecific_knob_value_string(test, "cleanup", "pass"),
+        bool(get_testspecific_knob_value_uint(test, "missing", 0)),
+        unsigned(get_testspecific_knob_value_uint(test, "bad", 0)),
+        bool(get_testspecific_knob_value_uint(test, "init_output", 0)),
+        unsigned(get_testspecific_knob_value_uint(test, "bad_worker", UINT_MAX)),
+        bool(get_testspecific_knob_value_uint(test, "two_names", 0)),
+        (get_testspecific_knob_value_uint(test, "later", 0) && sApp->shmem->current_iteration_count > 0)
+            || (get_testspecific_knob_value_uint(test, "nonfirst_slice", 0)
+                && sApp->main_thread_data()->device_range.starting_device > 0),
     };
     auto first = get_testspecific_knob_value_string(test, "init_first", "pass");
     if (replay_init_count++ == 0 && std::string_view(first) != "pass")
         replay_fixture_config.init = first;
+    if (replay_fixture_config.worker == "retry_output") {
+        replay_fixture_config.change_output = test_is_retry();
+        replay_fixture_config.worker = test_is_retry() ? "pass" : "return_failure";
+    }
     log_info("Replay fixture init seed %s", random_format_seed().c_str());
     uint8_t value = uint8_t(random32());
     set_input(replay_input, &value, 1, "replay input");
+    if (replay_fixture_config.init_output) {
+        value += 3;
+        submit_output(replay_output, &value, 1, "replay init");
+    }
     install_failure_callback(output_failure_callback, nullptr, output_callback_cleanup);
     random64();
     return replay_outcome(replay_fixture_config.init, "init");
 }
 
-static int selftest_replay_run(struct test *test, int)
+static int selftest_replay_run(struct test *test, int thread)
 {
     log_info("Replay fixture worker started");
-    if (replay_fixture_config.worker != "pass")
+    bool targeted_worker = replay_fixture_config.bad_worker == UINT_MAX
+            || replay_fixture_config.bad_worker == unsigned(thread);
+    bool skip_with_output = targeted_worker && replay_fixture_config.worker == "skip_with_output";
+    if (targeted_worker && replay_fixture_config.worker != "pass" && !skip_with_output)
         return replay_outcome(replay_fixture_config.worker, "worker");
-    if (get_input(replay_input).size() != 1)
+    auto input = get_input(replay_input);
+    if (input.size() != 1)
         report_fail_msg("Replay fixture input unavailable in worker");
+    if (replay_fixture_config.missing && targeted_worker)
+        return EXIT_SUCCESS;
+
+    uint8_t value = input[0] + 3;
+    if (replay_fixture_config.change_output
+            || (replay_fixture_config.bad == 1 && (thread == 0 || replay_fixture_config.init_output)))
+        ++value;
     do {
+        submit_output(replay_output, &value, 1, nullptr);
+        if (replay_fixture_config.two_names || skip_with_output) {
+            uint8_t extra = value ^ 0xff;
+            submit_output(replay_extra, &extra, 1, nullptr);
+        }
+        if (skip_with_output)
+            return replay_outcome("skip", "worker");
+        if (replay_fixture_config.bad == 2) {
+            uint8_t changed = value + 1;
+            submit_output(replay_output, &changed, 1, nullptr);
+        }
         random64();
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     } while (test_time_condition(test));
@@ -827,7 +880,7 @@ DECLARE_SELFTEST(selftest_crosscheck_votes_sequential, "Validates CPU attributio
     .flags = test_schedule_sequential,
 END_DECLARE_TEST
 
-DECLARE_SELFTEST(selftest_replay, "Seed-driven inputs for automatic replay verification")
+DECLARE_SELFTEST(selftest_replay, "Seed-driven captures for automatic replay verification")
     .groups = DECLARE_TEST_GROUPS(&group_positive),
     .test_init = selftest_replay_init,
     .test_run = selftest_replay_run,
