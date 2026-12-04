@@ -12,8 +12,9 @@
 class KeyValuePairLogger : public YamlLogger
 {
 public:
-    KeyValuePairLogger(const struct test *test, std::span<const ChildExitStatus> state)
-        : YamlLogger(test, state)
+    KeyValuePairLogger(const struct test *test, std::span<const ChildExitStatus> state,
+                       const ChildExitStatus *replay_output_digest_error)
+        : YamlLogger(test, state, replay_output_digest_error)
     {
         prepare_line_prefix();
     }
@@ -32,9 +33,7 @@ private:
 class TapFormatLogger : public YamlLogger
 {
 public:
-    TapFormatLogger(const struct test *test, std::span<const ChildExitStatus> state)
-        : YamlLogger(test, state)
-    {}
+    using YamlLogger::YamlLogger;
 
     void print(int tc);
 

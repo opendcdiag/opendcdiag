@@ -1,0 +1,4 @@
+# Copyright 2026 Intel Corporation.
+# SPDX-License-Identifier: Apache-2.0
+# Same independent framing as lcg1-input.list. The output value is 146.
+selftest_replay:10 seed=LCG:1 in=9f8bd51fb5bc85cd8a57866dc8007edda713677efed64759a6ce0f8116c5edb9 out=9aca28350bde09ca70545d40172fea843a0369784c8f618c1af56a170dbadc8e
