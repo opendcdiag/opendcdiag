@@ -294,9 +294,10 @@ Common command-line options are:
      <test> is a test's ID (see the -l option), a wildcard matching test IDs.
      or a test group (starting with @).
      --disable='*' succeeds even when no test IDs match.
- --ignore-os-error, --ignore-timeout
+ --ignore-os-errors, --ignore-timeout
      Continue execution of Sandstone even if a test encounters an operating
-     system error (this includes tests timing out).
+     system error (this includes tests timing out). A failure from a completed
+     slice still counts.
  --ignore-unknown-tests
      Ignore unknown tests specified with --enable, --disable, or test list file.
  -h, --help

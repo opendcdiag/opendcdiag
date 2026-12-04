@@ -273,7 +273,7 @@ std::string build_failure_mask_for_topology(const struct test* test)
 
     std::vector<bool> failing_devices;
     for_each_test_thread([&](PerThreadData::Test *data, int, int device) {
-        if (data->has_failed()) {
+        if (data->has_attributable_failure()) {
             if (failing_devices.empty())
                 failing_devices.resize(device_count());
             failing_devices[device] = true;

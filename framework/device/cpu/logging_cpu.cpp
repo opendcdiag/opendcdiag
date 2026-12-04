@@ -68,7 +68,7 @@ void KeyValuePairLogger::print(int tc)
                    device_has_feature(cpu_feature_hypervisor) ? "yes" : "no");
     if (should_print_fail_info()) {
         logging_printf(LOG_LEVEL_VERBOSE(1), "%s_fail_percent = %.1f\n", test->id,
-                       100. * (thread_count() - pc) / thread_count());
+                       mixed_slice_fail_percent.value_or(100. * (thread_count() - pc) / thread_count()));
         logging_printf(LOG_LEVEL_VERBOSE(1), "%s_random_generator_state = %s\n", test->id,
                        random_format_seed().c_str());
         logging_printf(LOG_LEVEL_VERBOSE(1), "%s_fail_mask = %s\n", test->id,
@@ -97,7 +97,8 @@ void KeyValuePairLogger::print_thread_header(int fd, int thread, int device, con
     const cpu_info_t *info = device_info + device;
     const HardwareInfo::PackageInfo *pkg = sApp->hwinfo.find_package_id(info->package_id);
     PerThreadData::Test *thr = sApp->test_thread_data(thread);
-    if (std::string time = format_duration(thr->fail_time); time.size()) {
+    if (thr->has_attributable_failure()) {
+        std::string time = format_duration(thr->fail_time);
         dprintf(fd, "%s_thread_%d_fail_time = %s\n", prefix, thread, time.c_str());
         dprintf(fd, "%s_thread_%d_loop_count = %u\n", prefix, thread,
                 thr->inner_loop_count_at_fail);
@@ -318,12 +319,14 @@ void TapFormatLogger::print_thread_header(int fd, int thread, int device, LogLev
 
     if (verbosity > 1) {
         PerThreadData::Test *thr = sApp->test_thread_data(thread);
-        if (std::string time = format_duration(thr->fail_time); time.size())
+        if (thr->has_attributable_failure()) {
+            std::string time = format_duration(thr->fail_time);
             writeln(fd, "  - failed: { time: ", time,
                     ", loop-count: ", std::to_string(thr->inner_loop_count_at_fail),
                     " }");
-        else if (verbosity > 2)
+        } else if (verbosity > 2) {
             writeln(fd, "  - loop-count: ", std::to_string(thr->inner_loop_count));
+        }
     }
 }
 

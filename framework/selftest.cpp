@@ -877,6 +877,12 @@ static int selftest_noreturn_run(struct test *test, int device)
     return selftest_noreturn_run_inner(test, device);
 }
 
+static int selftest_logerror_then_freeze_run(struct test *test, int device)
+{
+    log_error("Error before freezing");
+    return selftest_noreturn_run_inner(test, device);
+}
+
 static int adjust_cpu_for_isolate_socket(int cpu)
 {
     // pretend we're running in test_schedule_isolate_socket
@@ -2897,6 +2903,12 @@ END_DECLARE_TEST
 DECLARE_SELFTEST(selftest_freeze, "Freezes")
     .groups = DECLARE_TEST_GROUPS(&group_negative),
     .test_run = selftest_noreturn_run,
+    .desired_duration = -1,
+    .quality_level = TEST_QUALITY_PROD,
+END_DECLARE_TEST
+DECLARE_SELFTEST(selftest_logerror_then_freeze, "Logs an error before freezing")
+    .groups = DECLARE_TEST_GROUPS(&group_negative),
+    .test_run = selftest_logerror_then_freeze_run,
     .desired_duration = -1,
     .quality_level = TEST_QUALITY_PROD,
 END_DECLARE_TEST

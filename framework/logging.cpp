@@ -1764,12 +1764,51 @@ static ChildExitStatus find_most_serious_result(std::span<const ChildExitStatus>
     return *std::max_element(results.begin(), results.end(), comparator);
 }
 
+static bool is_ignorable_os_error(TestResult result)
+{
+    return result == TestResult::OperatingSystemError || result == TestResult::TimedOut
+            || result == TestResult::OutOfMemory;
+}
+
+static bool slice_rejected_replay(size_t slice)
+{
+    return sApp->main_thread_data(slice)->thread_flags & PerThreadData::Common::Flag::ReplayActivationRejected;
+}
+
+bool AbstractLogger::slice_has_ignorable_os_error(size_t slice) const
+{
+    return is_ignorable_os_error(slices[slice].result) && !slice_rejected_replay(slice);
+}
+
 inline AbstractLogger::AbstractLogger(const struct test *test, std::span<const ChildExitStatus> state_)
     : test(test),
       slices(state_),
       childExitStatus(find_most_serious_result(state_)),
       testResult(childExitStatus.result)
 {
+    if (sApp->ignore_os_errors && is_ignorable_os_error(testResult)) {
+        bool completed_failure = false;
+        bool has_ignorable_error = false;
+        ChildExitStatus non_ignored{ TestResult::Skipped };
+        for (size_t i = 0; i < slices.size(); ++i) {
+            const ChildExitStatus &slice = slices[i];
+            if (slice_has_ignorable_os_error(i)) {
+                has_ignorable_error = true;
+                continue;
+            }
+            completed_failure |= slice.result == TestResult::Failed && !slice_rejected_replay(i);
+            if (slice.result > non_ignored.result)
+                non_ignored = slice;
+        }
+        // A fatal Replay error neither qualifies for the waiver nor counts as a data failure.
+        if (completed_failure && has_ignorable_error) {
+            childExitStatus = non_ignored;
+            testResult = non_ignored.result;
+            collect_mixed_slice_results();
+            return;
+        }
+    }
+
     // check that most serious result
     switch (testResult) {
     case TestResult::Skipped:
@@ -1847,6 +1886,56 @@ inline AbstractLogger::AbstractLogger(const struct test *test, std::span<const C
 
     if (testResult == TestResult::Passed && pc == sc)
         testResult = TestResult::Skipped;       // all threads skipped
+}
+
+void AbstractLogger::collect_mixed_slice_results()
+{
+    int failed_threads = 0;
+    bool report_errors = current_output_format() != SandstoneApplication::OutputFormat::no_output;
+    for (size_t i = 0; i < slices.size(); ++i) {
+        const ChildExitStatus &slice = slices[i];
+        bool ignored = slice_has_ignorable_os_error(i);
+        if (ignored && report_errors) {
+            if (slice.result == TestResult::OperatingSystemError) {
+                logging_printf(LOG_LEVEL_QUIET, "# %s: slice %zu ignored operating system error %u (%s)\n",
+                               test->id, i, slice.extra, sysexit_reason(slice));
+            } else if (slice.result == TestResult::TimedOut) {
+                logging_printf(LOG_LEVEL_QUIET, "# %s: slice %zu ignored timeout\n", test->id, i);
+            } else {
+                assert(slice.result == TestResult::OutOfMemory);
+                logging_printf(LOG_LEVEL_QUIET, "# %s: slice %zu ignored out of memory (code %u)\n",
+                               test->id, i, slice.extra);
+            }
+        }
+
+        auto main = sApp->main_thread_data(i);
+        if (!ignored && main->has_failed())
+            earliest_fail = std::min(earliest_fail, main->fail_time);
+
+        auto range = main->thread_range;
+        for (int j = 0; j < range.thread_count; ++j) {
+            int thread = range.starting_thread + j;
+            auto data = sApp->test_thread_data(thread);
+            auto state = data->thread_state.load(std::memory_order_relaxed);
+            if (ignored && slice.result == TestResult::TimedOut && state == thread_running)
+                log_message_preformatted(thread, LOG_LEVEL_QUIET, SANDSTONE_LOG_ERROR "Thread is stuck");
+            bool failed = data->has_failed();
+            // Keep completed test-thread outcomes from ignored slices. Errors
+            // recorded on unfinished test threads do not identify faulty devices.
+            if (ignored && failed && state != thread_failed) {
+                data->thread_flags |= unsigned(PerThreadData::Common::Flag::UnfinishedIgnoredFailure);
+                continue;
+            }
+            if (failed)
+                earliest_fail = std::min(earliest_fail, data->fail_time);
+            if (state == thread_failed && failed)
+                ++failed_threads;
+            else if (state == thread_succeeded && !failed)
+                ++pc;
+        }
+    }
+    int completed = pc + failed_threads;
+    mixed_slice_fail_percent = completed ? 100. * failed_threads / completed : 0.;
 }
 
 bool AbstractLogger::is_skip_only(const LogMessagesFile &msgs) const
@@ -2031,7 +2120,7 @@ void YamlLogger::print_thread_header(int fd, PerThreadData::Common *data, int th
     dprintf(fd, "%s  - thread: %d\n", indent_spaces().data(), thread);
 
     auto thr = static_cast<PerThreadData::Test *>(data);
-    bool has_failed = thr->has_failed();
+    bool has_failed = thr->has_attributable_failure();
 
     const char *failing_cpu_label = "detecting-cpu";
     if (DeviceIsCpu && has_failed) {

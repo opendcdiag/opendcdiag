@@ -13,6 +13,7 @@
 #include "gitid.h"
 
 #include <functional>
+#include <optional>
 #include <string>
 #include <span>
 
@@ -145,6 +146,8 @@ public:
     bool skipInMainThread = false;
 
 protected:
+    std::optional<double> mixed_slice_fail_percent;
+
     LogLevelVerbosity loglevel() const;
     bool should_print_fail_info() const;
     bool is_skip_only(const LogMessagesFile &msgs) const;
@@ -153,6 +156,10 @@ protected:
     static void format_and_print_message(int fd, std::string_view message, bool from_thread_message);
     LogLevelVerbosity print_one_thread_messages_tdata(int fd, PerThreadData::Common *data,
                                                       const LogMessagesFile &msgs, LogLevelVerbosity level);
+
+private:
+    bool slice_has_ignorable_os_error(size_t slice) const;
+    void collect_mixed_slice_results();
 };
 
 class YamlLogger : public AbstractLogger

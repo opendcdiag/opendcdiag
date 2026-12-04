@@ -1853,6 +1853,18 @@ EOF
         [[ "$output" = *"Replay fixture worker started"* ]]
         [[ $(grep -c '^ *- test: selftest_replay$' <<< "$output") -eq 1 ]]
         python3 "$BATS_TEST_COMMONDIR/dumpyaml.py" <<< "$output" >/dev/null
+
+        run $SANDSTONE --selftests --disable @postexec -n"$MAX_PROC" -Y -o - -fexec -vvv \
+            --test-list-file "$(replay_fixture lcg1-input)" --max-cores-per-slice=1 \
+            --ignore-os-errors --retest-on-failure=2 --max-test-loop-count=1 \
+            -O selftest_replay.worker=error \
+            --wrapper-script "if [ \"\$2\" -eq 1 ]; then $replace_seed; fi; exec \"\$0\" \"\$@\""
+        [[ "$status" -eq 65 ]]
+        [[ "$output" = *"# Replay child seed/reference activation error"* ]]
+        [[ "$output" = *"E> Replay fixture worker error"* ]]
+        [[ "$output" != *"ignored operating system error"* ]]
+        [[ $(grep -c '^ *- test: selftest_replay$' <<< "$output") -eq 1 ]]
+        grep -F 'result: operating system error' <<< "$output"
     fi
 }
 

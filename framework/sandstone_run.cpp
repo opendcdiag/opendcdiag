@@ -1843,15 +1843,13 @@ TestResult run_one_test(const test_cfg_info &test_cfg, PerThreadFailures &per_th
             has_crosscheck_no_majority |= bool(data->thread_flags & PerThreadData::Common::Flag::CrossCheckNoMajority);
         });
         for_each_test_thread([&](PerThreadData::Test *data, int) {
-            has_crosscheck_failures |= data->has_failed()
+            has_crosscheck_failures |= data->has_attributable_failure()
                     && (data->thread_flags & PerThreadData::Common::Flag::CrossCheckFailure);
         });
         if (attempt >= SandstoneApplication::MaxRetestCount)
             return;
         using U = PerDeviceFailures::value_type;
         auto collect_crosscheck_failure = [&](PerThreadData::Common *data, int device) {
-            if (!data->has_failed() || !(data->thread_flags & PerThreadData::Common::Flag::CrossCheckFailure))
-                return;
 #ifdef SANDSTONE_DEVICE_CPU
             for (device = 0; device < device_count(); ++device) {
                 if (device_info[device].cpu_number + 1 == data->failing_cpu_plus_1)
@@ -1863,11 +1861,13 @@ TestResult run_one_test(const test_cfg_info &test_cfg, PerThreadFailures &per_th
             per_device_failures[device] |= U(1) << attempt;
         };
         for_each_test_thread([&](PerThreadData::Test *data, int thread, int device) {
-            collect_crosscheck_failure(data, device);
-            if (data->has_failed())
-                per_thread_failures[thread] |= U(1) << attempt;
-            // Ordinary first failures retain assigned-device attribution.
-            if (data->has_failed() && !(data->thread_flags & PerThreadData::Common::Flag::CrossCheckFailure))
+            if (!data->has_attributable_failure())
+                return;
+            per_thread_failures[thread] |= U(1) << attempt;
+            if (data->thread_flags & PerThreadData::Common::Flag::CrossCheckFailure)
+                collect_crosscheck_failure(data, device);
+            else
+                // Ordinary first failures retain assigned-device attribution.
                 per_device_failures[device] |= U(1) << attempt;
         });
     };
