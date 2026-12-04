@@ -342,6 +342,7 @@ struct SandstoneApplication : SandstoneApplicationConfig, public test_the_test_d
 
     HardwareInfo hwinfo;
     SlicePlans slice_plans;
+    int active_slice_count = 1;
     std::vector<test_data_per_thread> user_thread_data;
     SandstoneCrossCheck::CrossCheckState crosscheck_state;
     std::shared_ptr<const SandstoneCrossCheck::ReplayReference> active_replay;
@@ -430,7 +431,7 @@ struct SandstoneApplication::SharedMemory
     pid_t main_process_pid = 0;
 
     // per-thread & variable length
-    int main_thread_count = 0;
+    int main_thread_count = 0;     // allocated capacity, not the current slice count
     int total_thread_count = 0;
     int total_device_count = 0;
     alignas(64) device_info_t device_info[];         // C99 Flexible Array Member
@@ -491,7 +492,7 @@ inline void SandstoneApplication::select_main_thread(int slice)
 
 template <typename Lambda> static void for_each_main_thread(Lambda &&l, int max_slices = INT_MAX)
 {
-    int count = sApp->is_main_process() ? std::min(sApp->shmem->main_thread_count, max_slices) : 1;
+    int count = sApp->is_main_process() ? std::min(sApp->active_slice_count, max_slices) : 1;
     for (int i = 0; i < count; i++)
         l(sApp->main_thread_data(i), -1 - i);
 }
@@ -499,7 +500,7 @@ template <typename Lambda> static void for_each_main_thread(Lambda &&l, int max_
 template <typename Lambda> static void for_each_test_thread(Lambda &&l, int max_slices = INT_MAX)
 {
     bool is_main_process = sApp->is_main_process();
-    int slices = is_main_process ? std::min(sApp->shmem->main_thread_count, max_slices) : 1;
+    int slices = is_main_process ? std::min(sApp->active_slice_count, max_slices) : 1;
     for (int s = 0; s < slices; s++) {
         auto main_thread = sApp->main_thread_data(s);
 

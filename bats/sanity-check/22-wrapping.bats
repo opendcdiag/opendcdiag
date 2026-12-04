@@ -180,3 +180,25 @@ EOF
     [[ "$status" -eq 1 ]]
     test_yaml_regexp "/exit" fail
 }
+
+@test "early wrapper exit does not reuse worker failures from the previous test" {
+    declare -A yamldump
+    wrapper_skip_unless_direct
+    [[ "$SANDSTONE_DEVICE_TYPE" = CPU ]] || skip "CPU failure mask required"
+
+    local testlist=$BATS_TEST_TMPDIR/test-list
+    printf '%s\n' selftest_fail selftest_pass > "$testlist"
+
+    # The test ID follows -x, the slice number, and the shared memory fd.
+    sandstone_selftest -n1 --test-list-file "$testlist" \
+        --wrapper-script 'if [ "$4" = selftest_pass ]; then exit 69; fi; exec "$0" "$@"'
+    [[ $status -eq 2 ]]
+    test_yaml_regexp /tests/0/test selftest_fail
+    test_yaml_regexp /tests/0/result fail
+    test_yaml_regexp /tests/0/fail/cpu-mask '[._:X1-9a-f]*[X1-9a-f][._:X1-9a-f]*'
+    test_yaml_regexp /tests/1/test selftest_pass
+    test_yaml_regexp /tests/1/result 'operating system error'
+    test_yaml_numeric /tests/1/result-details/code 'value == 69'
+    test_yaml_expr /tests/1/fail/cpu-mask = None
+    test_yaml_expr /tests/1/fail/time-to-fail = None
+}
