@@ -52,8 +52,6 @@ struct ProgramOptions {
     };
     const char *builtin_test_list_name = nullptr;
 
-    bool test_tests = false;
-
     int parse(int argc, char** argv, SandstoneApplicationConfig* app_cfg);
 
     // for RestrictedCommandLine put it here to enable code elimination

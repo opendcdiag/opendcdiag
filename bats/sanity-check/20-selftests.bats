@@ -844,6 +844,28 @@ result_sequence_reset() {
     done
 }
 
+@test "selftest_timedpass_noloop --test-tests" {
+    if ! $is_debug; then
+        skip "Debug-only test"
+    fi
+    declare -A yamldump
+    local diagnostic='run() function did not call test_time_condition() in any thread'
+    local args=(-n1 -e selftest_timedpass_noloop -t 10)
+    sandstone_selftest "${args[@]}"
+    [[ "$status" -eq 0 ]]
+    test_yaml_regexp "/tests/0/result" pass
+    if grep -Fq "$diagnostic" "$outputfile"; then
+        echo "Unexpected diagnostic without --test-tests: $diagnostic"
+        return 1
+    fi
+
+    sandstone_selftest "${args[@]}" --test-tests --retest-on-failure=1
+    [[ "$status" -eq 1 ]]
+    test_yaml_regexp "/tests/0/result" fail
+    grep -F "$diagnostic" "$outputfile"
+    test_yaml_numeric "/tests@len" 'value == 1'
+}
+
 @test "selftest_pass --sync-thread-start" {
     # The --sync-thread-start barrier must not hang under normal operation:
     # the run should complete and pass just like without the option.
