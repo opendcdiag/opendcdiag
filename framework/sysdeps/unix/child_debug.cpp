@@ -235,10 +235,6 @@ static void child_crash_handler(int signum, siginfo_t *si, void *ucontext)
             }
         }
 #endif
-#if !defined(NDEBUG)
-        if (signum == SIGTRAP)
-            terminate_with_ignored_crash("Debugging SIGTRAP");
-#endif
     }
 
     // mark thread as failed
