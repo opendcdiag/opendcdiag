@@ -33,6 +33,7 @@
 #include <sandstone_yaml.h>
 
 #include "gettid.h"
+#include "crosscheck_state.hpp"
 #include "test_data.h"
 #include "topology.h"
 #if SANDSTONE_FREQUENCY_MANAGER
@@ -340,6 +341,7 @@ struct SandstoneApplication : SandstoneApplicationConfig, public test_the_test_d
     HardwareInfo hwinfo;
     SlicePlans slice_plans;
     std::vector<test_data_per_thread> user_thread_data;
+    SandstoneCrossCheck::CrossCheckState crosscheck_state;
     PerThreadData::Main *main_thread_data_ptr;  // points to somewhere in the shmem
     PerThreadData::Test *test_thread_data_ptr;  // points to somewhere in the shmem
     SharedMemory *shmem = nullptr;
@@ -672,10 +674,18 @@ void logging_print_log_file_name();
 void logging_restricted(LogLevelVerbosity level, const char *fmt, ...);
 void logging_printf(LogLevelVerbosity level, const char *msg, ...) ATTRIBUTE_PRINTF(2, 3);
 void logging_mark_thread_failed(int thread_num) noexcept;
+void logging_mark_crosscheck_failed(int worker, LogicalProcessor cpu) noexcept;
 void logging_mark_thread_skipped(int thread_num) noexcept;
 void logging_mark_knob_used(std::string_view key, YamlFormatter::SimpleValue value, KnobOrigin origin);
 void logging_cleanup_failure_callback() noexcept;
 void logging_run_callback();
+// Post-join only: hardware failures are recorded separately from this reporting context.
+// Callbacks run on the coordinator using the first submitter's worker identity,
+// not the original worker's TLS or physical CPU context.
+void logging_report_crosscheck_failure(int worker, std::string_view description,
+                                      const SandstoneCrossCheck::CapturedSlot *expected,
+                                      const SandstoneCrossCheck::CapturedSlot *actual,
+                                      LogicalProcessor cpu);
 void logging_report_mismatched_data(enum DataType type, const uint8_t *actual, const uint8_t *expected,
                                     size_t size, ptrdiff_t offset,
                                     SandstoneMemcmpOrFail::FormatterCallback formatter,

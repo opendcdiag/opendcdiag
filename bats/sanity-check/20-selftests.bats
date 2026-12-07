@@ -414,6 +414,77 @@ selftest_pass() {
     test_yaml_regexp "/tests/0/test" selftest_preinit
 }
 
+@test "selftest_crosscheck_input resets between no-fork passes" {
+    declare -A yamldump
+    sandstone_selftest -fno -e selftest_crosscheck_input_containers_pass \
+        -e selftest_crosscheck_input_long_double_pass -e selftest_crosscheck_input_c_pass \
+        -e selftest_crosscheck_input_containers_pass -e selftest_crosscheck_input_long_double_pass \
+        -e selftest_crosscheck_input_c_pass
+    [[ "$status" -eq 0 ]]
+    test_yaml_regexp "/exit" pass
+    test_yaml_numeric "/tests@len" 'value == 6'
+    local i
+    for ((i = 0; i < 6; ++i)); do
+        test_yaml_regexp "/tests/$i/result" pass
+    done
+}
+
+@test "selftest_crosscheck_input duplicate is invalid" {
+    declare -A yamldump
+    sandstone_selftest -n1 --ignore-os-errors -e selftest_crosscheck_input_duplicate
+    [[ "$status" -eq 1 ]]
+    test_yaml_regexp /tests/0/result crash
+    test_yaml_expr /tests/0/threads/0/messages/0/text = \
+        'E> Cross-check invalid execution: input name already set in this attempt'
+}
+
+@test "selftest_crosscheck_input early init exits release no-fork storage" {
+    declare -A yamldump
+    sandstone_selftest -vvv -fno -n1 --no-slicing -e selftest_crosscheck_input_skip_init \
+        -e selftest_crosscheck_input_containers_pass -e selftest_crosscheck_input_error_init \
+        -e selftest_crosscheck_input_containers_pass
+    [[ "$status" -eq 1 ]]
+    test_yaml_regexp "/exit" fail
+    test_yaml_numeric "/tests@len" 'value == 4'
+    test_yaml_regexp "/tests/0/result" skip
+    test_yaml_expr "/tests/0/skip-reason" = 'Skip after capturing cross-check inputs'
+    test_yaml_regexp "/tests/1/result" pass
+    test_yaml_regexp "/tests/2/result" fail
+    test_yaml_regexp "/tests/3/result" pass
+    local attempt
+    for attempt in 0 2; do
+        test_yaml_regexp "/tests/$attempt/threads/0/messages" '.*I> Cross-check callback cleanup released captures.*'
+    done
+    [[ "$output" != *'I> Lifecycle worker'* && "$output" != *'I> Lifecycle cleanup'* ]]
+}
+
+@test "selftest_crosscheck_input setting in run is invalid" {
+    $is_debug || skip "Phase assertions require a debug build"
+    declare -A yamldump
+    selftest_abort_common selftest_crosscheck_input_set_run -n1 --ignore-os-errors
+    if ! $is_windows; then
+        test_yaml_regexp '/tests/0/stderr messages' '.*test_phase == SandstoneApplication::TestPhase::Init.*'
+    fi
+}
+
+@test "selftest_crosscheck_input missing is invalid" {
+    declare -A yamldump
+    sandstone_selftest -n1 --ignore-os-errors -e selftest_crosscheck_input_missing
+    [[ "$status" -eq 1 ]]
+    test_yaml_regexp /tests/0/result crash
+    test_yaml_expr /tests/0/threads/1/messages/0/text = \
+        'E> Cross-check invalid execution: input was not set in this attempt'
+}
+
+@test "selftest_crosscheck_input type mismatch is invalid" {
+    declare -A yamldump
+    sandstone_selftest -n1 --ignore-os-errors -e selftest_crosscheck_input_type_mismatch
+    [[ "$status" -eq 1 ]]
+    test_yaml_regexp /tests/0/result crash
+    test_yaml_expr /tests/0/threads/1/messages/0/text = \
+        'E> Cross-check invalid execution: input key has a different element type'
+}
+
 @test "selftest_cxxthrowcatch" {
     # Note: we want to test with the crash handler enabled (--on-crash)
     declare -A yamldump
@@ -2292,49 +2363,12 @@ selftest_freeze_common() {
     selftest_freeze_msgs_common
 }
 
-selftest_crash_common() {
-    if $is_asan; then
-        skip "Crashing tests skipped with ASAN"
-    fi
-    if ! declare -p yamldump >/dev/null 2>/dev/null; then
-        declare -A yamldump
-    fi
-
-    local test=$1
-    local code=$2
-    if $is_windows; then
-        code=$3
-        reason=$4
-    elif [[ "$code" != "" ]]; then
-        # transform symbolic name to code
-        reason=`python3 -c "from signal import *; print(strsignal($code)); exit($code)"` || code=$?
-    fi
-    if [[ "$code" == "" ]]; then
-        skip "Test skipped on this platform"
-    fi
-
-    sandstone_selftest --on-crash=kill -vvv -e $test
-    [[ "$status" -eq 1 ]]
-    test_yaml_regexp "/exit" fail
-    test_yaml_regexp "/tests/0/result" "crash"
-    test_yaml_regexp "/tests/0/result-details/crashed" True
-    test_yaml_regexp "/tests/0/result-details/core-dump" '(True|False)'
-    test_yaml_numeric "/tests/0/result-details/code" 'value > 0 && value == '$code
-    test_yaml_regexp "/tests/0/result-details/reason" "$reason"
-}
-
 @test "selftest_abortinit" {
-    # 0xC0000602 is STATUS_FAIL_FAST_EXCEPTION
-    # 0xC0000409 is STATUS_STACK_BUFFER_OVERRUN, which is not a buffer overrun
-    # - see https://devblogs.microsoft.com/oldnewthing/20190108-00/?p=100655
-    #       https://devblogs.microsoft.com/oldnewthing/20080404-00/?p=22863
-    selftest_crash_common selftest_abortinit SIGABRT '0xC0000602 || value == 0xC0000409' \
-                          "Aborted|Program self-triggered abnormal termination"
+    selftest_abort_common selftest_abortinit
 }
 
 @test "selftest_abort" {
-    selftest_crash_common selftest_abort SIGABRT '0xC0000602 || value == 0xC0000409' \
-                          "Aborted|Program self-triggered abnormal termination"
+    selftest_abort_common selftest_abort
 }
 
 @test "selftest_sigill" {

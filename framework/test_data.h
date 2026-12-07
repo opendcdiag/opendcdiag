@@ -53,6 +53,8 @@ struct Common
 
     enum class Flag {
         CallbackCalled = 0x0001,
+        CrossCheckFailure = 0x0002, // first failure uses cross-check placement, not assigned device
+        CrossCheckNoMajority = 0x0020,
     };
     uint32_t thread_flags;
     friend constexpr inline uint32_t operator|(Flag f1, Flag f2)
@@ -75,7 +77,6 @@ struct Common
     {
         return fail_time < MonotonicTimePoint{};
     }
-
     void init()
     {
         thread_state.store(thread_not_started, std::memory_order_relaxed);
