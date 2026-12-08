@@ -10,3 +10,5 @@
 struct RandomEngineWrapper;
 struct RandomEngineDeleter { void operator()(RandomEngineWrapper *) const; };
 using RandomEnginePtr = std::unique_ptr<RandomEngineWrapper, RandomEngineDeleter>;
+
+enum class RandomSeedResult { Success, Invalid, Unavailable };

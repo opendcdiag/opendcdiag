@@ -188,10 +188,12 @@ void random_init_global(const char *seed_from_user)
 
 std::string random_format_seed()
 {
-    std::string result = engineNameFromType(sApp->random_engine->type());
-    result += ':';
-    result += sApp->random_engine->globalState();
-    return result;
+    return random_format_seed(*sApp->random_engine);
+}
+
+RandomSeedResult random_load_seed_checked(std::string_view seed)
+{
+    return random_load_seed_checked(sApp->random_engine, thread_count(), seed);
 }
 
 void random_advance_seed() noexcept

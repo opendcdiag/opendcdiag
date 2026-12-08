@@ -701,6 +701,7 @@ int log_skip_or_print(SkipCategory cat, const char *fmt, ...) ATTRIBUTE_PRINTF(2
 
 /* random.cpp */
 void random_init_global(const char *argument);
+RandomSeedResult random_load_seed_checked(std::string_view seed);
 void random_advance_seed() noexcept;
 void random_restore_seed() noexcept;
 std::string random_format_seed();

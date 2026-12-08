@@ -5,6 +5,8 @@
 
 #include "random_engine.h"
 
+#include <charconv>
+#include <cstring>
 #include <limits>
 #include <new>
 #include <random>
@@ -30,6 +32,22 @@ void RandomEngineDeleter::operator()(RandomEngineWrapper *ptr) const
 }
 
 namespace {
+using AesState = std::array<uint8_t, 32>;
+
+bool decode_aes_state(std::string_view text, AesState &state)
+{
+    if (text.size() != 2 * state.size())
+        return false;
+    for (size_t i = 0; i < state.size(); ++i) {
+        const char *first = text.data() + 2 * i;
+        const char *last = first + 2;
+        auto [end, error] = std::from_chars(first, last, state[i], 16);
+        if (error != std::errc{} || end != last)
+            return false;
+    }
+    return true;
+}
+
 template <typename E> struct EngineWrapper : public RandomEngineWrapper
 {
     using engine_type = E;
@@ -214,6 +232,7 @@ struct aes_engine
         return v1;
     }
 };
+static_assert(sizeof(aes_engine::state) == sizeof(AesState));
 
 template<>
 std::string EngineWrapper<aes_engine>::globalState()
@@ -324,4 +343,59 @@ RandomEnginePtr makeRandomEngine(EngineType type, size_t worker_capacity)
 #endif
     }
     abort();
+}
+
+std::string random_format_seed(RandomEngineWrapper &engine)
+{
+    std::string result = engineNameFromType(engine.type());
+    result += ':';
+    result += engine.globalState();
+    return result;
+}
+
+RandomSeedResult random_load_seed_checked(RandomEnginePtr &engine, size_t worker_capacity,
+                                          std::string_view seed)
+{
+    auto colon = seed.find(':');
+    if (colon == std::string_view::npos || colon + 1 == seed.size())
+        return RandomSeedResult::Invalid;
+    auto name = seed.substr(0, colon);
+    auto state = seed.substr(colon + 1);
+
+    EngineType type;
+    AesState aes_state{};
+    uint32_t value = 0;
+    if (name == "AES") {
+        if (!decode_aes_state(state, aes_state))
+            return RandomSeedResult::Invalid;
+        if (!haveAes())
+            return RandomSeedResult::Unavailable;
+        type = AESSequence;
+    } else if (name == "Constant" || name == "LCG") {
+        type = name == "Constant" ? Constant : LCG;
+        int base = 10;
+        if (type == Constant && state.starts_with("0x")) {
+            base = 16;
+            state.remove_prefix(2);
+        }
+        const char *last = state.data() + state.size();
+        auto [end, error] = std::from_chars(state.data(), last, value, base);
+        if (error != std::errc{} || end != last)
+            return RandomSeedResult::Invalid;
+        if (type == LCG && (value < std::minstd_rand::min() || value > std::minstd_rand::max()))
+            return RandomSeedResult::Invalid;
+    } else {
+        return RandomSeedResult::Invalid;
+    }
+
+    if (!engine || engine->type() != type || engine->workerCapacity() != worker_capacity)
+        engine = makeRandomEngine(type, worker_capacity);
+    if (type == AESSequence) {
+        std::memcpy(engine->globalSlot()->u8, aes_state.data(), aes_state.size());
+    } else {
+        SeedSequence sequence{value};
+        engine->seedGlobalEngine(sequence);
+    }
+    engine->saveEngineState();
+    return RandomSeedResult::Success;
 }

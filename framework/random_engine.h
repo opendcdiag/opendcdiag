@@ -10,6 +10,7 @@
 #include <array>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <assert.h>
@@ -62,6 +63,7 @@ struct RandomEngineWrapper
     void restoreEngineState() { per_thread.front() = per_thread.back(); }
 
     EngineType type() const { return engine_type; }
+    size_t workerCapacity() const { return per_thread.size() - 2; }
 
 private:
     std::vector<thread_rng> per_thread;
@@ -73,3 +75,8 @@ const char *engineNameFromType(EngineType type);
 bool haveAes();
 // The caller checks haveAes() before selecting AESSequence.
 RandomEnginePtr makeRandomEngine(EngineType type, size_t worker_capacity);
+
+std::string random_format_seed(RandomEngineWrapper &engine);
+// Only Success updates the engine and saves the loaded global state.
+RandomSeedResult random_load_seed_checked(RandomEnginePtr &engine, size_t worker_capacity,
+                                          std::string_view seed);
