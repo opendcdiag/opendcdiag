@@ -2053,7 +2053,10 @@ extern bool OpenSSLWorking;
 #endif
 
 SANDSTONE_SSL_FUNCTIONS(DECLARE_FUNCTIONS)
-void sandstone_ssl_init();
+// Report base OpenSSL initialization status without requiring SHA-256 entry points.
+bool sandstone_ssl_init();
+// Report whether OpenSSL initialized successfully and has the SHA-256 entry points.
+bool sandstone_ssl_init_checked();
 std::string openssl_error_string();
 std::string openssl_info();
 

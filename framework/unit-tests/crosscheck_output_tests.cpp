@@ -594,20 +594,32 @@ protected:
     }
 };
 
+#if SANDSTONE_SSL_BUILD
+TEST_F(CrossCheckHash, CheckedInitializationReportsSha256Ready)
+{
+    ASSERT_TRUE(sandstone_ssl_init_checked());
+    EXPECT_TRUE(sandstone_ssl_init_checked());
+}
+#endif
+
 #if SANDSTONE_SSL_BUILD && !SANDSTONE_SSL_LINKED
 TEST_F(CrossCheckHash, ReturnsFalseWithoutEitherDigestSymbol)
 {
     const uint8_t byte = 0x62;
     std::array<uint8_t, 32> digest;
     ASSERT_TRUE(sha256_hash(&byte, sizeof(byte), digest.data()));
-    auto hash_without_symbol = [&](auto &symbol) {
+    auto check_without_symbol = [&](auto &symbol) {
         auto saved = std::exchange(symbol, nullptr);
         const bool hashed = sha256_hash(&byte, sizeof(byte), digest.data());
+        const bool ready = sandstone_ssl_init_checked();
         symbol = saved;
-        return hashed;
+        EXPECT_FALSE(hashed);
+        EXPECT_FALSE(ready);
+        EXPECT_TRUE(OpenSSLWorking);
     };
-    EXPECT_FALSE(hash_without_symbol(s_EVP_Digest));
-    EXPECT_FALSE(hash_without_symbol(s_EVP_sha256));
+    check_without_symbol(s_EVP_Digest);
+    check_without_symbol(s_EVP_sha256);
+    EXPECT_TRUE(sandstone_ssl_init_checked());
 }
 #endif
 

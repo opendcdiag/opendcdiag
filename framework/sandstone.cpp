@@ -1214,8 +1214,8 @@ int main(int argc, char **argv)
 
 #if SANDSTONE_SSL_BUILD
     if (SANDSTONE_SSL_LINKED || sApp->current_fork_mode() != SandstoneApplication::ForkMode::exec_each_test) {
-        sandstone_ssl_init();
-        sandstone_ssl_rand_init();
+        if (sandstone_ssl_init())
+            sandstone_ssl_rand_init();
     }
 #endif
 
