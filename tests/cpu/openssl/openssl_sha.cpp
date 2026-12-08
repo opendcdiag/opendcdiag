@@ -4,7 +4,7 @@
  * Copyright 2022 Intel Corporation.
  * SPDX-License-Identifier: Apache-2.0
  *
- * @test ssl_sha
+ * @test openssl_sha
  *
  * The test calculates 3 different checksums (sha256, sha384 and sha512) for a
  * given random-generated buffer and compares the results against
@@ -18,15 +18,17 @@
 
 #include "sandstone_ssl.h"
 
-#include <assert.h>
+#include <memory>
+#include <new>
 #include <string.h>
 #include <stdlib.h>
-#include <stdbool.h>
 #include <sys/mman.h>
 
 #define PLAINTEXT_SIZE              (512UL)
 #define SHA_GOLDEN_ELEMS            (1024UL)
 #define SHA_MAX_OFFSET              (512UL)
+
+namespace {
 
 struct sha_elem
 {
@@ -36,74 +38,78 @@ struct sha_elem
     uint8_t sha512sum[SHA512_DIGEST_LENGTH];
 };
 
+// Golden inputs and worker scratch use odd byte offsets to exercise SHA on
+// unaligned buffers. Keep sha_elem byte-aligned so both placements are valid.
+static_assert(alignof(sha_elem) == 1);
+using sha_corpus = sha_elem[SHA_GOLDEN_ELEMS];
+
 struct sha_test
 {
-    uint8_t *arena;
+    sha_elem *golden_elements;
     size_t arena_size;
-    sha_elem golden_elements[SHA_GOLDEN_ELEMS];
 };
 
-static void ssl_sha256(sha_elem *target)
+static void unmap_sha_arena(sha_test *sha_test_ptr)
 {
-    /* Create Context */
-    EVP_MD_CTX *mdctx = s_EVP_MD_CTX_new();
-
-    /* Fetch algorithm */
-    const EVP_MD *md = s_EVP_get_digestbyname("sha256");
-
-    /* Digest */
-    unsigned int md_len = 0;
-    s_EVP_DigestInit_ex(mdctx, md, NULL);
-    s_EVP_DigestUpdate(mdctx, &target->plain_text[0], PLAINTEXT_SIZE);
-    s_EVP_DigestFinal_ex(mdctx, &target->sha256sum[0], &md_len);
-    s_EVP_MD_CTX_free(mdctx);
+    munmap(sha_test_ptr, sha_test_ptr->arena_size);
 }
 
-static void ssl_sha384(sha_elem *target)
+static int calculate_sha(const char *algorithm, const uint8_t *plaintext, uint8_t *digest,
+                         unsigned int expected_length, size_t index)
 {
-    /* Create Context */
+    const EVP_MD *md = s_EVP_get_digestbyname(algorithm);
+    if (!md) {
+        log_skip(TestResourceIssueSkipCategory,
+                 "%s EVP_get_digestbyname unavailable at corpus index %zu", algorithm, index);
+        return EXIT_SKIP;
+    }
+
     EVP_MD_CTX *mdctx = s_EVP_MD_CTX_new();
+    if (!mdctx) {
+        log_skip(TestResourceIssueSkipCategory,
+                 "%s EVP_MD_CTX_new failed at corpus index %zu", algorithm, index);
+        return EXIT_SKIP;
+    }
 
-    /* Fetch algorithm */
-    const EVP_MD *md = s_EVP_get_digestbyname("sha384");
-
-    /* Digest */
+    int result = EXIT_SUCCESS;
     unsigned int md_len = 0;
-    s_EVP_DigestInit_ex(mdctx, md, NULL);
-    s_EVP_DigestUpdate(mdctx, &target->plain_text[0], PLAINTEXT_SIZE);
-    s_EVP_DigestFinal_ex(mdctx, &target->sha384sum[0], &md_len);
+    if (s_EVP_DigestInit_ex(mdctx, md, NULL) != 1) {
+        log_skip(TestResourceIssueSkipCategory,
+                 "%s EVP_DigestInit_ex failed at corpus index %zu", algorithm, index);
+        result = EXIT_SKIP;
+    } else if (s_EVP_DigestUpdate(mdctx, plaintext, PLAINTEXT_SIZE) != 1) {
+        log_error("%s EVP_DigestUpdate failed at corpus index %zu", algorithm, index);
+        result = EXIT_FAILURE;
+    } else if (s_EVP_DigestFinal_ex(mdctx, digest, &md_len) != 1) {
+        log_error("%s EVP_DigestFinal_ex failed at corpus index %zu", algorithm, index);
+        result = EXIT_FAILURE;
+    } else if (md_len != expected_length) {
+        log_error("%s EVP_DigestFinal_ex wrong length at corpus index %zu: got %u, expected %u",
+                  algorithm, index, md_len, expected_length);
+        result = EXIT_FAILURE;
+    }
     s_EVP_MD_CTX_free(mdctx);
-}
-
-static void ssl_sha512(sha_elem *target)
-{
-    /* Create Context */
-    EVP_MD_CTX *mdctx = s_EVP_MD_CTX_new();
-
-    /* Fetch algorithm */
-    const EVP_MD *md = s_EVP_get_digestbyname("sha512");
-
-    /* Digest */
-    unsigned int md_len = 0;
-    s_EVP_DigestInit_ex(mdctx, md, NULL);
-    s_EVP_DigestUpdate(mdctx, &target->plain_text[0], PLAINTEXT_SIZE);
-    s_EVP_DigestFinal_ex(mdctx, &target->sha512sum[0], &md_len);
-    s_EVP_MD_CTX_free(mdctx);
+    return result;
 }
 
 #pragma GCC diagnostic ignored "-Waddress" // for builds we've linked to OpenSSL
 static int ssl_sha_init(struct test* test)
 {
-    if (s_EVP_DigestInit_ex && s_EVP_DigestUpdate && s_EVP_DigestFinal_ex && s_EVP_get_digestbyname) {
+    if (s_EVP_MD_CTX_new && s_EVP_MD_CTX_free && s_EVP_DigestInit_ex && s_EVP_DigestUpdate
+            && s_EVP_DigestFinal_ex && s_EVP_get_digestbyname) {
         const size_t sha_offset = (random64() & 0x1ff) | 1;
-        const size_t sha_arena_size = sha_offset + sizeof(sha_test);
-        uint8_t *sha_arena = (uint8_t *) mmap(NULL, sha_arena_size, PROT_READ|PROT_WRITE, MAP_ANONYMOUS|MAP_PRIVATE, -1, 0);
+        const size_t sha_arena_size = sizeof(sha_test) + sha_offset + sizeof(sha_corpus);
+        void *mapping = mmap(nullptr, sha_arena_size, PROT_READ | PROT_WRITE,
+                             MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+        if (mapping == MAP_FAILED) {
+            log_skip(TestResourceIssueSkipCategory, "mmap failed: %s", strerror_for_mmap());
+            return EXIT_SKIP;
+        }
 
-        sha_test *sha_test_ptr = (sha_test *)(&sha_arena[sha_offset]);
-        test->data = sha_test_ptr;
-
-        sha_test_ptr->arena = sha_arena;
-        sha_test_ptr->arena_size = sha_arena_size;
+        auto *arena = new (mapping) unsigned char[sha_arena_size];
+        sha_elem *golden_elements = new (arena + sizeof(sha_test) + sha_offset) sha_corpus;
+        std::unique_ptr<sha_test, decltype(&unmap_sha_arena)> sha_test_ptr(
+                new (arena) sha_test{golden_elements, sha_arena_size}, unmap_sha_arena);
 
         for (size_t i=0; i<SHA_GOLDEN_ELEMS; i++)
         {
@@ -111,11 +117,18 @@ static int ssl_sha_init(struct test* test)
             memset_random(&cursor->plain_text[0], PLAINTEXT_SIZE);
 
             /* Calculate sha checksums */
-            ssl_sha256(cursor);
-            ssl_sha384(cursor);
-            ssl_sha512(cursor);
+            int result = calculate_sha("sha256", cursor->plain_text, cursor->sha256sum, SHA256_DIGEST_LENGTH, i);
+            if (result != EXIT_SUCCESS)
+                return result;
+            result = calculate_sha("sha384", cursor->plain_text, cursor->sha384sum, SHA384_DIGEST_LENGTH, i);
+            if (result != EXIT_SUCCESS)
+                return result;
+            result = calculate_sha("sha512", cursor->plain_text, cursor->sha512sum, SHA512_DIGEST_LENGTH, i);
+            if (result != EXIT_SUCCESS)
+                return result;
         }
 
+        test->data = sha_test_ptr.release();
         return EXIT_SUCCESS;
     }
     else {
@@ -129,22 +142,26 @@ static int ssl_sha_run(struct test* test, int cpu)
     sha_test *sha_test_ptr = (sha_test *) test->data;
     sha_elem *golden_elements = &sha_test_ptr->golden_elements[0];
 
-    const size_t our_arena_size = SHA_MAX_OFFSET + sizeof(sha_elem);
-    uint8_t *our_arena = (uint8_t *) mmap(NULL, our_arena_size, PROT_READ|PROT_WRITE, MAP_ANONYMOUS|MAP_PRIVATE, -1, 0);
-
+    alignas(4096) uint8_t our_arena[SHA_MAX_OFFSET + sizeof(sha_elem)];
 
     TEST_LOOP(test, 2) {
         const size_t our_offset = (random64() & 0x1ff) | 1;
         const size_t golden_idx = random64() & (SHA_GOLDEN_ELEMS - 1);
         sha_elem *golden_elem = &golden_elements[golden_idx];
 
-        sha_elem *our_elem = (sha_elem *) (&our_arena[our_offset]);
+        auto *our_elem = new (our_arena + our_offset) sha_elem;
         memcpy(&our_elem->plain_text, &golden_elem->plain_text[0], PLAINTEXT_SIZE);
 
         /* Calculate sha checksums */
-        ssl_sha256(our_elem);
-        ssl_sha384(our_elem);
-        ssl_sha512(our_elem);
+        int result = calculate_sha("sha256", our_elem->plain_text, our_elem->sha256sum, SHA256_DIGEST_LENGTH, golden_idx);
+        if (result != EXIT_SUCCESS)
+            return result;
+        result = calculate_sha("sha384", our_elem->plain_text, our_elem->sha384sum, SHA384_DIGEST_LENGTH, golden_idx);
+        if (result != EXIT_SUCCESS)
+            return result;
+        result = calculate_sha("sha512", our_elem->plain_text, our_elem->sha512sum, SHA512_DIGEST_LENGTH, golden_idx);
+        if (result != EXIT_SUCCESS)
+            return result;
 
         /* Check result against golden values */
         memcmp_or_fail(&our_elem->sha256sum[0], &golden_elem->sha256sum[0], SHA256_DIGEST_LENGTH,
@@ -154,16 +171,17 @@ static int ssl_sha_run(struct test* test, int cpu)
         memcmp_or_fail(&our_elem->sha512sum[0], &golden_elem->sha512sum[0], SHA512_DIGEST_LENGTH,
                 "sha512sum values does not match.");
     }
-    munmap(our_arena, our_arena_size);
     return EXIT_SUCCESS;
 }
 
 static int ssl_sha_cleanup(struct test *test)
 {
-    sha_test *sha_test_ptr = (sha_test *) test->data;
-    munmap(sha_test_ptr->arena, sha_test_ptr->arena_size);
+    unmap_sha_arena(static_cast<sha_test *>(test->data));
+    test->data = nullptr;
     return EXIT_SUCCESS;
 }
+
+} // namespace
 
 #else // !SANDSTONE_SSL_BUILD
 
