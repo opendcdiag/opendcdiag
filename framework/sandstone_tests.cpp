@@ -202,16 +202,6 @@ static inline bool is_ignored(char c) {
     }
 }
 
-static inline bool is_terminator(char c) {
-    switch (c) {
-        case '#':
-        case ':':
-            return true;
-        default:
-            return false;
-    }
-}
-
 enum line_type {
     LT_VALID_TEST,
     LT_TEST_NOT_FOUND,
@@ -221,35 +211,34 @@ enum line_type {
 
 static line_type parse_test_list_line(std::string line, SandstoneTestSet *test_set, struct test_cfg_info &ti)
 {
-    std::vector<std::string> tokens;
     auto it = line.begin();
-    while (is_ignored(*it)) ++it;
-    if (*it == '#' || it == line.end()) return LT_EMPTY;
-    for (; ; ++it) {
-        // skip ignored characters before token contents
+    while (it != line.end() && is_ignored(*it)) ++it;
+    if (it == line.end() || *it == '#') return LT_EMPTY;
+
+    auto start = it;
+    while (it != line.end() && !is_ignored(*it) && *it != ':' && *it != '#') ++it;
+    if (it == start) return LT_SYNTAX_ERROR;
+    std::string name(start, it);
+
+    while (it != line.end() && is_ignored(*it)) ++it;
+    std::string duration;
+    if (it != line.end() && *it == ':') {
+        ++it;
         while (it != line.end() && is_ignored(*it)) ++it;
-        if (it == line.end()) break;
-        auto cit = it;
-        /* scroll while it's valid token contents: till end of line, a
-         * terminator, or a space. */
-        while (cit != line.end() && !is_terminator(*cit) && !is_ignored(*cit)) ++cit;
-        auto tend = cit;
-        while (cit != line.end() && is_ignored(*cit)) ++cit;
-        if (cit != line.end() && !is_terminator(*cit)) return LT_SYNTAX_ERROR;
-        tokens.emplace_back(it, tend);
-        if (cit == line.end() || *cit == '#') break;
-        it = cit;
+        start = it;
+        while (it != line.end() && !is_ignored(*it) && *it != '#') ++it;
+        duration.assign(start, it);
+        if (duration.find_first_of("=:") != std::string::npos) return LT_SYNTAX_ERROR;
+        while (it != line.end() && is_ignored(*it)) ++it;
     }
-    if (!tokens.size()) __builtin_unreachable();
-    if (tokens.size() > 2) return LT_SYNTAX_ERROR;
-    SandstoneTestSet::TestSet set = test_set->lookup(tokens[0].c_str());
+    if (it != line.end() && *it != '#') return LT_SYNTAX_ERROR;
+
+    SandstoneTestSet::TestSet set = test_set->lookup(name.c_str());
     if (!set.size()) return LT_TEST_NOT_FOUND;
     if (set.size() != 1) return LT_SYNTAX_ERROR; /* Artificially do not allow specifying wildcards or groups in the list file. */
     ti.test = set[0];
-    if (tokens.size() == 2) {
-        if (tokens[1].size() && strcasecmp(tokens[1].c_str(), "default") != 0)
-            ti.duration = string_to_millisecs(tokens[1]);
-    }
+    if (!duration.empty() && strcasecmp(duration.c_str(), "default") != 0)
+        ti.duration = string_to_millisecs(duration);
     return LT_VALID_TEST;
 }
 

@@ -1498,7 +1498,8 @@ test_list_file() {
 }
 
 @test "--test-list-file with comments and empty lines" {
-    test_list_file '# a file list' '' selftest_pass '' '# the end!'
+    test_list_file_common '# a file list\n\nselftest_pass\nselftest_pass:\nselftest_pass:   \nselftest_pass :  # default duration\n\n# the end!\n' \
+        -- selftest_pass selftest_pass selftest_pass selftest_pass
 }
 
 @test "--test-list-file with --disable" {
