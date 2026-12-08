@@ -31,6 +31,11 @@ namespace SandstoneCrossCheck {
 
 using Digest = std::array<uint8_t, 32>;
 
+struct ReplayReference {
+    std::string seed;
+    Digest input;
+};
+
 bool decode_digest(std::string_view text, Digest &digest);
 std::string format_digest(const Digest &digest);
 

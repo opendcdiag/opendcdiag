@@ -271,6 +271,8 @@ struct TestConfig
     OutputFormat output_format = DefaultOutputFormat;
     uint8_t output_yaml_indent = 0;
     bool log_test_knobs = false;
+    bool has_replay = false;
+    SandstoneCrossCheck::Digest replay_input_digest = {};
 };
 
 // Isolate variables set during opts parsing into a separate struct.
@@ -340,6 +342,7 @@ struct SandstoneApplication : SandstoneApplicationConfig, public test_the_test_d
     SlicePlans slice_plans;
     std::vector<test_data_per_thread> user_thread_data;
     SandstoneCrossCheck::CrossCheckState crosscheck_state;
+    std::shared_ptr<const SandstoneCrossCheck::ReplayReference> active_replay;
     PerThreadData::Main *main_thread_data_ptr;  // points to somewhere in the shmem
     PerThreadData::Test *test_thread_data_ptr;  // points to somewhere in the shmem
     SharedMemory *shmem = nullptr;

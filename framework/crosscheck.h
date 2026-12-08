@@ -120,6 +120,7 @@ const CapturedSlot &lookup_input(const char *name, const void *type_token);
 OutputSubmission output_state_for_submission(const char *name);
 [[gnu::cold]] void check_output_submission(const OutputSubmission &submission, const void *actual);
 enum class VerificationResult { Complete, Invalid, Failed };
+bool verify_replay_inputs();
 VerificationResult verify_outputs();
 void finish_thread();
 

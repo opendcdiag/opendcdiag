@@ -626,7 +626,26 @@ static int exec_mode_run(int argc, char **argv)
     if (tests_to_run.size() != 1) return EX_DATAERR;
 
     logging_init_global_child();
-    random_init_global(argv[3]);
+    if (sApp->shmem->cfg.has_replay) {
+        auto reject_activation = [&](int code) {
+            sApp->select_main_thread(child_number);
+            sApp->main_thread_data()->thread_flags |=
+                    uint32_t(PerThreadData::Common::Flag::ReplayActivationRejected);
+            return code;
+        };
+        if (random_load_seed_checked(argv[3]) != RandomSeedResult::Success)
+            return reject_activation(EX_DATAERR);
+#if SANDSTONE_SSL_BUILD
+        bool ssl_ready = sandstone_ssl_init_checked();
+#else
+        constexpr bool ssl_ready = false;
+#endif
+        if (!ssl_ready)
+            return reject_activation(EX_UNAVAILABLE);
+        random_restore_seed();
+    } else {
+        random_init_global(argv[3]);
+    }
     make_rescheduler(sApp->shmem->cfg.reschedule_mode);
 
     load_test_knob_args({ argv + 4, argv + argc });

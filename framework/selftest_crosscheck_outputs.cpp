@@ -26,6 +26,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 #include "fp_vectors/Floats.h"
@@ -89,6 +90,81 @@ std::array<long double, 3> long_double_values()
     return {0.L, -0.L, 1.25L};
 }
 } // namespace
+
+namespace {
+CROSSCHECK_INPUT(replay_input, uint8_t);
+
+struct ReplayFixtureConfig {
+    std::string init;
+    std::string worker;
+    std::string cleanup;
+} replay_fixture_config;
+unsigned replay_init_count = 0;
+
+int replay_outcome(std::string_view outcome, const char *phase)
+{
+    if (outcome == "skip" || outcome == "skip_flag") {
+        log_skip(SelftestSkipCategory, "Replay fixture %s skip", phase);
+        return outcome == "skip" ? EXIT_SKIP : EXIT_SUCCESS;
+    }
+    if (outcome == "error" || outcome == "error_flag") {
+        log_error("Replay fixture %s error", phase);
+        return outcome == "error" ? EXIT_FAILURE : EXIT_SUCCESS;
+    }
+    if (outcome == "return_failure")
+        return EXIT_FAILURE;
+    if (outcome == "negative")
+        return -EIO;
+    if (outcome == "exit65")
+        _exit(EX_DATAERR);
+    if (outcome == "exit69")
+        _exit(EX_UNAVAILABLE);
+    return EXIT_SUCCESS;
+}
+} // namespace
+
+static int selftest_replay_init(struct test *test)
+{
+    replay_fixture_config = {
+        get_testspecific_knob_value_string(test, "init", "pass"),
+        get_testspecific_knob_value_string(test, "worker", "pass"),
+        get_testspecific_knob_value_string(test, "cleanup", "pass"),
+    };
+    auto first = get_testspecific_knob_value_string(test, "init_first", "pass");
+    if (replay_init_count++ == 0 && std::string_view(first) != "pass")
+        replay_fixture_config.init = first;
+    log_info("Replay fixture init seed %s", random_format_seed().c_str());
+    uint8_t value = uint8_t(random32());
+    set_input(replay_input, &value, 1, "replay input");
+    install_failure_callback(output_failure_callback, nullptr, output_callback_cleanup);
+    random64();
+    return replay_outcome(replay_fixture_config.init, "init");
+}
+
+static int selftest_replay_run(struct test *test, int)
+{
+    log_info("Replay fixture worker started");
+    if (replay_fixture_config.worker != "pass")
+        return replay_outcome(replay_fixture_config.worker, "worker");
+    if (get_input(replay_input).size() != 1)
+        report_fail_msg("Replay fixture input unavailable in worker");
+    do {
+        random64();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } while (test_time_condition(test));
+    return EXIT_SUCCESS;
+}
+
+static int selftest_replay_cleanup(struct test *)
+{
+    const auto &inputs = sApp->crosscheck_state.inputs;
+    auto it = inputs.find(replay_input.name);
+    if (it == inputs.end() || it->second.count != 1 || !it->second.storage
+            || get_input(replay_input).size() != 1)
+        report_fail_msg("Replay fixture storage released before cleanup");
+    log_info("Replay fixture cleanup retained storage");
+    return replay_outcome(replay_fixture_config.cleanup, "cleanup");
+}
 
 namespace {
 CROSSCHECK_OUTPUT(vote_a, uint32_t);
@@ -749,6 +825,16 @@ DECLARE_SELFTEST(selftest_crosscheck_votes_sequential, "Validates CPU attributio
     .desired_duration = -1,
     .quality_level = TEST_QUALITY_PROD,
     .flags = test_schedule_sequential,
+END_DECLARE_TEST
+
+DECLARE_SELFTEST(selftest_replay, "Seed-driven inputs for automatic replay verification")
+    .groups = DECLARE_TEST_GROUPS(&group_positive),
+    .test_init = selftest_replay_init,
+    .test_run = selftest_replay_run,
+    .test_cleanup = selftest_replay_cleanup,
+    .desired_duration = 0,
+    .fracture_loop_count = 2,
+    .quality_level = TEST_QUALITY_PROD,
 END_DECLARE_TEST
 
 CROSSCHECK_OUTPUT_SELFTEST(consensus_zero_length, "Accepts a present named zero-length consensus output",
