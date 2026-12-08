@@ -2057,6 +2057,10 @@ void sandstone_ssl_init();
 std::string openssl_error_string();
 std::string openssl_info();
 
+#if SANDSTONE_SSL_BUILD
+bool sha256_hash(const void *data, size_t len, uint8_t digest[32]);
+#endif
+
 #undef DECLARE_FUNCTIONS
 #pragma GCC diagnostic pop
 

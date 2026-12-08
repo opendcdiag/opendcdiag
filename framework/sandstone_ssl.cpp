@@ -95,6 +95,18 @@ void sandstone_ssl_init()
     }
 }
 
+#if SANDSTONE_SSL_BUILD
+bool sha256_hash(const void *data, size_t len, uint8_t digest[32])
+{
+#if !SANDSTONE_SSL_LINKED
+    if (!OpenSSLWorking || !s_EVP_Digest || !s_EVP_sha256)
+        return false;
+#endif
+    unsigned int size = 0;
+    return s_EVP_Digest(data, len, digest, &size, s_EVP_sha256(), nullptr) == 1 && size == 32;
+}
+#endif
+
 std::string openssl_error_string()
 {
     std::vector<std::string> errors;

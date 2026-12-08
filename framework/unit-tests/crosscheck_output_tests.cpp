@@ -6,6 +6,11 @@
 #include "crosscheck.h"
 #include "crosscheck_output_peer.hpp"
 #include "fp_vectors/Floats.h"
+#include "sandstone_config.h"
+
+#if SANDSTONE_SSL_BUILD
+#include "sandstone_ssl.h"
+#endif
 
 #include <array>
 #include <bit>
@@ -17,6 +22,7 @@
 #include <set>
 #include <span>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -66,6 +72,14 @@ static_assert(!CanSubmitOutputRange<uint32_t, std::list<uint32_t>>);
 static_assert(!CanSubmitOutputRange<bool, std::vector<bool>>);
 
 constexpr LogicalProcessor CpuB{99};
+
+constexpr std::array<uint32_t, 5> FLOAT_BITS = {0, 0x80000000, 0x7fc12345, 0x7fc54321, 0x7f812345};
+
+std::array<long double, 4> long_double_values()
+{
+    return {0.L, -0.L, std::numeric_limits<long double>::quiet_NaN(),
+            std::numeric_limits<long double>::signaling_NaN()};
+}
 
 int released_captures;
 
@@ -380,8 +394,7 @@ TEST(CrossCheckOutput, RejectsPtrdiffMaxEvenForSingleByteElements)
 
 TEST(CrossCheckOutput, FloatComparisonPreservesNaNBitsAndSignedZero)
 {
-    const std::array<uint32_t, 5> bits = {0, 0x80000000, 0x7fc12345, 0x7fc54321, 0x7f812345};
-    auto source = std::bit_cast<std::array<float, 5>>(bits);
+    auto source = std::bit_cast<std::array<float, FLOAT_BITS.size()>>(FLOAT_BITS);
     auto slot = make_captured_slot(source.data(), source.size());
     CrossCheckState state;
     state.reset(1);
@@ -390,12 +403,12 @@ TEST(CrossCheckOutput, FloatComparisonPreservesNaNBitsAndSignedZero)
     ASSERT_NE(snapshot, nullptr);
     EXPECT_TRUE(memcmp_equal<TypeToDataType<float>::Type>(
             source.data(), snapshot->storage.get(), source.size() * sizeof(float)));
-    EXPECT_EQ(std::memcmp(slot.storage.get(), bits.data(), sizeof(bits)), 0);
+    EXPECT_EQ(std::memcmp(slot.storage.get(), FLOAT_BITS.data(), sizeof(FLOAT_BITS)), 0);
     EXPECT_EQ(compare_output(slot, source.data(), source.size()), OutputMatch::Equal);
     for (size_t index : {0, 2}) {
-        auto changed = bits;
-        changed[index] = bits[index + 1];
-        auto actual = std::bit_cast<std::array<float, 5>>(changed);
+        auto changed = FLOAT_BITS;
+        changed[index] = FLOAT_BITS[index + 1];
+        auto actual = std::bit_cast<decltype(source)>(changed);
         EXPECT_EQ(record_output(state, 0, "float", actual.data(), actual.size(), nullptr), snapshot);
         EXPECT_FALSE(memcmp_equal<TypeToDataType<float>::Type>(
                 actual.data(), snapshot->storage.get(), actual.size() * sizeof(float)));
@@ -410,9 +423,7 @@ TEST(CrossCheckOutput, MultiElementLongDoublePaddingIsNormalizedAndIgnored)
     constexpr size_t meaningful = type_real_size(TypeToDataType<long double>::Type);
     if constexpr (meaningful == sizeof(long double))
         GTEST_SKIP() << "Requires trailing long double padding";
-    std::array<long double, 4> source = {0.L, -0.L,
-            std::numeric_limits<long double>::quiet_NaN(),
-            std::numeric_limits<long double>::signaling_NaN()};
+    auto source = long_double_values();
     for (auto &value : source)
         std::memset(reinterpret_cast<unsigned char *>(&value) + meaningful,
                     0xa5, sizeof(long double) - meaningful);
@@ -482,5 +493,246 @@ TEST(CrossCheckOutput, ResetReleasesAllCaptures)
     }
     EXPECT_EQ(released_captures, 2);
 }
+
+// Independently calculated over eight-byte little-endian length framing and the
+// literal byte fixtures below.
+constexpr std::array<uint8_t, 32> HASH_EMPTY = {
+    0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14,
+    0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f, 0xb9, 0x24,
+    0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c,
+    0xa4, 0x95, 0x99, 0x1b, 0x78, 0x52, 0xb8, 0x55,
+};
+constexpr std::array<uint8_t, 32> HASH_NAMED_EMPTY = {
+    0x61, 0x51, 0xda, 0x33, 0x78, 0xe6, 0xf5, 0x6e,
+    0x35, 0xd4, 0x2c, 0xfe, 0x3e, 0x0a, 0x8f, 0x1f,
+    0x58, 0xfe, 0x62, 0x17, 0xe6, 0xf5, 0x2d, 0x92,
+    0x34, 0xdf, 0xa8, 0x10, 0xc9, 0x45, 0xbb, 0x1e,
+};
+constexpr std::array<uint8_t, 32> HASH_A_BC = {
+    0x9a, 0x8a, 0xcc, 0xa1, 0xb6, 0xc6, 0xc0, 0xbe,
+    0xfd, 0x3f, 0xbc, 0x75, 0x6a, 0xed, 0x62, 0x5d,
+    0xa9, 0x98, 0xc9, 0x98, 0xf7, 0x25, 0x2e, 0x73,
+    0x8c, 0x4e, 0xf0, 0x61, 0x90, 0x6b, 0x9b, 0x21,
+};
+constexpr std::array<uint8_t, 32> HASH_AB_C = {
+    0x43, 0xee, 0x65, 0x55, 0x79, 0xde, 0x01, 0xca,
+    0x73, 0x9b, 0x3f, 0x95, 0xc1, 0xc2, 0xd3, 0xf4,
+    0x6d, 0x35, 0x3b, 0x2c, 0x0d, 0xf8, 0x18, 0x06,
+    0x4e, 0xa5, 0x94, 0x50, 0x6c, 0xdb, 0x26, 0x17,
+};
+constexpr std::array<uint8_t, 32> HASH_MULTIPLE = {
+    0xd8, 0x49, 0x13, 0x46, 0xfd, 0x64, 0xf3, 0xc3,
+    0x03, 0x2d, 0x9f, 0xec, 0x03, 0x5f, 0x7e, 0x69,
+    0x8d, 0x21, 0xc9, 0x69, 0x71, 0x3e, 0x5f, 0xbf,
+    0x62, 0x44, 0xcd, 0x91, 0x7e, 0xf2, 0x84, 0xf0,
+};
+constexpr std::array<uint8_t, 32> HASH_LONG_LENGTHS = {
+    0xa9, 0x05, 0xfa, 0x21, 0x2d, 0x31, 0x36, 0xf6,
+    0x15, 0x5d, 0x29, 0xc6, 0xad, 0xbd, 0x3a, 0x9b,
+    0x44, 0x24, 0x3f, 0x4a, 0x59, 0x7d, 0x1b, 0xb8,
+    0x0e, 0x49, 0xfd, 0xdb, 0x53, 0x7a, 0x95, 0xf6,
+};
+
+TEST(CrossCheckDigest, DecodeIsExactAndTransactional)
+{
+    Digest digest;
+    digest.fill(0xa5);
+    auto original = digest;
+    for (const auto &text : {std::string(63, 'a'), std::string(65, 'a'), std::string(64, 'g'),
+                             std::string(63, 'a') + 'g'}) {
+        EXPECT_FALSE(decode_digest(text, digest));
+        EXPECT_EQ(digest, original);
+    }
+    ASSERT_TRUE(decode_digest(std::string(64, 'A'), digest));
+    EXPECT_EQ(format_digest(digest), std::string(64, 'a'));
+    ASSERT_TRUE(decode_digest(format_digest(original), digest));
+    EXPECT_EQ(digest, original);
+}
+
+TEST(CrossCheckHashAvailability, ReturnsFalseWithoutOpenSSL)
+{
+#if SANDSTONE_SSL_BUILD && SANDSTONE_SSL_LINKED
+    GTEST_SKIP() << "Requires a build without linked OpenSSL";
+#else
+    OutputMap empty;
+    OutputMap outputs;
+    std::array<uint8_t, 32> digest;
+    const uint8_t byte = 0x62;
+    outputs.emplace("a", make_captured_slot(&byte, 1));
+#if SANDSTONE_SSL_BUILD
+    // Keep this test independent of whether the positive fixture has already run.
+    const bool working = std::exchange(OpenSSLWorking, false);
+#endif
+    const bool hashed_empty = hash_captured_map(empty, digest.data());
+    const bool hashed_output = hash_captured_map(outputs, digest.data());
+#if SANDSTONE_SSL_BUILD
+    OpenSSLWorking = working;
+#endif
+    EXPECT_FALSE(hashed_empty);
+    EXPECT_FALSE(hashed_output);
+#endif
+}
+
+class CrossCheckHash : public ::testing::Test {
+protected:
+#if SANDSTONE_SSL_BUILD && !SANDSTONE_SSL_LINKED
+    static void SetUpTestSuite()
+    {
+        if (!OpenSSLWorking)
+            sandstone_ssl_init();
+    }
+#endif
+
+    void SetUp() override
+    {
+#if !SANDSTONE_SSL_BUILD
+        GTEST_SKIP() << "OpenSSL support is disabled";
+#elif !SANDSTONE_SSL_LINKED
+        if (!OpenSSLWorking || !s_EVP_Digest || !s_EVP_sha256)
+            GTEST_SKIP() << "OpenSSL SHA-256 is unavailable";
+#endif
+    }
+};
+
+#if SANDSTONE_SSL_BUILD && !SANDSTONE_SSL_LINKED
+TEST_F(CrossCheckHash, ReturnsFalseWithoutEitherDigestSymbol)
+{
+    const uint8_t byte = 0x62;
+    std::array<uint8_t, 32> digest;
+    ASSERT_TRUE(sha256_hash(&byte, sizeof(byte), digest.data()));
+    auto hash_without_symbol = [&](auto &symbol) {
+        auto saved = std::exchange(symbol, nullptr);
+        const bool hashed = sha256_hash(&byte, sizeof(byte), digest.data());
+        symbol = saved;
+        return hashed;
+    };
+    EXPECT_FALSE(hash_without_symbol(s_EVP_Digest));
+    EXPECT_FALSE(hash_without_symbol(s_EVP_sha256));
+}
+#endif
+
+TEST_F(CrossCheckHash, EmptyMapAndNamedEmptyPayload)
+{
+    OutputMap outputs;
+    std::array<uint8_t, 32> digest;
+    ASSERT_TRUE(hash_captured_map(outputs, digest.data()));
+    EXPECT_EQ(digest, HASH_EMPTY);
+    outputs.emplace("empty", make_captured_slot<uint8_t>(nullptr, 0));
+    ASSERT_TRUE(hash_captured_map(outputs, digest.data()));
+    EXPECT_EQ(digest, HASH_NAMED_EMPTY);
+}
+
+TEST_F(CrossCheckHash, SortedEntriesIgnoreInsertionOrder)
+{
+    const uint8_t a[] = {0, 0xff};
+    const uint8_t z[] = {0x10, 0, 0x20};
+    OutputMap forward;
+    forward.emplace("a", make_captured_slot(a, std::size(a)));
+    forward.emplace("z", make_captured_slot(z, std::size(z)));
+    OutputMap reverse;
+    reverse.emplace("z", make_captured_slot(z, std::size(z)));
+    reverse.emplace("a", make_captured_slot(a, std::size(a)));
+    std::array<uint8_t, 32> digest;
+    ASSERT_TRUE(hash_captured_map(forward, digest.data()));
+    EXPECT_EQ(digest, HASH_MULTIPLE);
+    ASSERT_TRUE(hash_captured_map(reverse, digest.data()));
+    EXPECT_EQ(digest, HASH_MULTIPLE);
+}
+
+TEST_F(CrossCheckHash, LengthsAreEightByteLittleEndian)
+{
+    const std::string name(257, 'n');
+    const std::vector<uint8_t> payload(258, 0x5a);
+    OutputMap outputs;
+    outputs.emplace(name, make_captured_slot(payload.data(), payload.size()));
+    std::array<uint8_t, 32> digest;
+    ASSERT_TRUE(hash_captured_map(outputs, digest.data()));
+    EXPECT_EQ(digest, HASH_LONG_LENGTHS);
+}
+
+TEST_F(CrossCheckHash, LengthsDistinguishNameAndPayloadBoundaries)
+{
+    const uint8_t bytes[] = {0x62, 0x63};
+    OutputMap outputs;
+    std::array<uint8_t, 32> digest;
+    outputs.emplace("a", make_captured_slot(bytes, std::size(bytes)));
+    ASSERT_TRUE(hash_captured_map(outputs, digest.data()));
+    EXPECT_EQ(digest, HASH_A_BC);
+
+    outputs.clear();
+    outputs.emplace("ab", make_captured_slot(bytes + 1, 1));
+    ASSERT_TRUE(hash_captured_map(outputs, digest.data()));
+    EXPECT_EQ(digest, HASH_AB_C);
+}
+
+TEST_F(CrossCheckHash, HashesStoredPayloadBytesWithoutMetadata)
+{
+    const uint8_t bytes[] = {0x62, 0x63};
+    OutputMap outputs;
+    outputs.emplace("a", make_captured_slot(bytes, std::size(bytes)));
+    std::array<uint8_t, 32> digest;
+    ASSERT_TRUE(hash_captured_map(outputs, digest.data()));
+    EXPECT_EQ(digest, HASH_A_BC);
+
+    // Keep the payload bytes fixed while changing element type, count, and submission metadata.
+    uint16_t word;
+    std::memcpy(&word, bytes, sizeof(word));
+    auto &slot = outputs.at("a");
+    slot = make_captured_slot(&word, 1);
+    slot.description = "word";
+    slot.first_worker = 7;
+    word = 0;
+    ASSERT_TRUE(hash_captured_map(outputs, digest.data()));
+    EXPECT_EQ(digest, HASH_A_BC);
+
+    slot = make_captured_slot(&word, 1);
+    ASSERT_TRUE(hash_captured_map(outputs, digest.data()));
+    EXPECT_NE(digest, HASH_A_BC);
+}
+
+#if SANDSTONE_SSL_BUILD
+template<size_t Size>
+bool hash_native_payload(const std::array<uint8_t, Size> &payload, uint8_t digest[32])
+{
+    static_assert(Size < 256);
+    // A single entry named "x", with fixed eight-byte little-endian lengths.
+    std::array<uint8_t, 17 + Size> stream = {1, 0, 0, 0, 0, 0, 0, 0, 'x', Size};
+    std::memcpy(stream.data() + 17, payload.data(), Size);
+    return sha256_hash(stream.data(), stream.size(), digest);
+}
+
+TEST_F(CrossCheckHash, PreservesFloatNaNBitsAndSignedZero)
+{
+    const auto source = std::bit_cast<std::array<float, FLOAT_BITS.size()>>(FLOAT_BITS);
+    const auto payload = std::bit_cast<std::array<uint8_t, sizeof(FLOAT_BITS)>>(FLOAT_BITS);
+    OutputMap outputs;
+    outputs.emplace("x", make_captured_slot(source.data(), source.size()));
+    std::array<uint8_t, 32> digest, expected;
+    ASSERT_TRUE(hash_native_payload(payload, expected.data()));
+    ASSERT_TRUE(hash_captured_map(outputs, digest.data()));
+    EXPECT_EQ(digest, expected);
+}
+
+TEST_F(CrossCheckHash, HashesNormalizedLongDoublePadding)
+{
+    constexpr size_t meaningful = type_real_size(TypeToDataType<long double>::Type);
+    if constexpr (meaningful == sizeof(long double))
+        GTEST_SKIP() << "Requires trailing long double padding";
+
+    auto source = long_double_values();
+    std::array<uint8_t, source.size() * sizeof(long double)> payload{};
+    for (size_t i = 0; i < source.size(); ++i) {
+        auto *bytes = reinterpret_cast<unsigned char *>(&source[i]);
+        std::memcpy(payload.data() + i * sizeof(long double), bytes, meaningful);
+        std::memset(bytes + meaningful, 0xa5, sizeof(long double) - meaningful);
+    }
+    OutputMap outputs;
+    outputs.emplace("x", make_captured_slot(source.data(), source.size()));
+    std::array<uint8_t, 32> digest, expected;
+    ASSERT_TRUE(hash_native_payload(payload, expected.data()));
+    ASSERT_TRUE(hash_captured_map(outputs, digest.data()));
+    EXPECT_EQ(digest, expected);
+}
+#endif
 
 } // namespace
