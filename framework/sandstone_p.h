@@ -20,6 +20,7 @@
 #include <limits.h>
 
 #ifdef __cplusplus
+#include <array>
 #include <span>
 #include <vector>
 
@@ -34,6 +35,7 @@
 
 #include "gettid.h"
 #include "crosscheck_state.hpp"
+#include "random_engine_fwd.h"
 #include "test_data.h"
 #include "topology.h"
 #if SANDSTONE_FREQUENCY_MANAGER
@@ -146,9 +148,6 @@ std::vector<struct test*> postexec_tests_for_device();
 */
 std::string device_features_to_string(device_features_t f);
 
-struct RandomEngineWrapper;
-struct RandomEngineDeleter { void operator()(RandomEngineWrapper *) const; };
-
 enum class TestResult : int8_t {
     Skipped = -1,
     Passed,
@@ -172,6 +171,27 @@ struct ChildExitStatus
     MonotonicTimePoint endtime = {};
     struct rusage usage = {};
 };
+
+struct alignas(64) GenerationResult
+{
+    uint64_t case_id = 0;
+    // The longest canonical token is "AES:" followed by 64 hex digits.
+    std::array<char, sizeof("AES:") + 64> seed = {};
+    SandstoneCrossCheck::Digest input = {};
+    SandstoneCrossCheck::Digest output = {};
+    bool ready = false;
+    bool all_workers_passed = false;
+    TestResult outcome = TestResult::Skipped;
+    bool complete = false;
+};
+
+bool generation_start(const char *destination);
+int generation_open_log(std::string &path, int flags, int mode);
+bool generation_write_row(const char *name, const std::string &seed);
+bool generation_commit();
+void generation_abort();
+TestResult run_generation_case(const struct test *test, const std::string &seed, uint64_t case_id,
+                               bool ssl_ready);
 
 struct test_group
 {
@@ -273,6 +293,11 @@ struct TestConfig
     OutputFormat output_format = DefaultOutputFormat;
     uint8_t output_yaml_indent = 0;
     bool log_test_knobs = false;
+    bool has_replay = false;
+    bool has_replay_output = false;
+    bool generating = false;
+    SandstoneCrossCheck::Digest replay_input_digest = {};
+    SandstoneCrossCheck::Digest replay_output_digest = {};
 };
 
 // Isolate variables set during opts parsing into a separate struct.
@@ -314,6 +339,7 @@ struct SandstoneApplicationConfig {
     int total_retest_count = -2;
     int max_test_count = INT_MAX;
     int max_test_loop_count = 0;
+    int generation_cases = 1;
 
     static constexpr int DefaultTemperatureThreshold = -1;
     int thermal_throttle_temp = DefaultTemperatureThreshold;
@@ -340,8 +366,12 @@ struct SandstoneApplication : SandstoneApplicationConfig, public test_the_test_d
 
     HardwareInfo hwinfo;
     SlicePlans slice_plans;
+    int active_slice_count = 1;
     std::vector<test_data_per_thread> user_thread_data;
     SandstoneCrossCheck::CrossCheckState crosscheck_state;
+    std::shared_ptr<const SandstoneCrossCheck::ReplayReference> active_replay;
+    bool generating = false;
+    GenerationResult *generation_result = nullptr;
     PerThreadData::Main *main_thread_data_ptr;  // points to somewhere in the shmem
     PerThreadData::Test *test_thread_data_ptr;  // points to somewhere in the shmem
     SharedMemory *shmem = nullptr;
@@ -359,7 +389,7 @@ struct SandstoneApplication : SandstoneApplicationConfig, public test_the_test_d
         void *token;
     } current_test_failure_callback = {};
 
-    std::unique_ptr<RandomEngineWrapper, RandomEngineDeleter> random_engine;
+    RandomEnginePtr random_engine;
 #if SANDSTONE_ULOG
     std::array<volatile uint32_t *, UlogCount> ulog_addresses = {};
 #endif
@@ -427,7 +457,7 @@ struct SandstoneApplication::SharedMemory
     pid_t main_process_pid = 0;
 
     // per-thread & variable length
-    int main_thread_count = 0;
+    int main_thread_count = 0;     // allocated capacity, not the current slice count
     int total_thread_count = 0;
     int total_device_count = 0;
     alignas(64) device_info_t device_info[];         // C99 Flexible Array Member
@@ -483,7 +513,7 @@ inline void SandstoneApplication::select_main_thread(int slice)
 
 template <typename Lambda> static void for_each_main_thread(Lambda &&l, int max_slices = INT_MAX)
 {
-    int count = sApp->is_main_process() ? std::min(sApp->shmem->main_thread_count, max_slices) : 1;
+    int count = sApp->is_main_process() ? std::min(sApp->active_slice_count, max_slices) : 1;
     for (int i = 0; i < count; i++)
         l(sApp->main_thread_data(i), -1 - i);
 }
@@ -491,7 +521,7 @@ template <typename Lambda> static void for_each_main_thread(Lambda &&l, int max_
 template <typename Lambda> static void for_each_test_thread(Lambda &&l, int max_slices = INT_MAX)
 {
     bool is_main_process = sApp->is_main_process();
-    int slices = is_main_process ? std::min(sApp->shmem->main_thread_count, max_slices) : 1;
+    int slices = is_main_process ? std::min(sApp->active_slice_count, max_slices) : 1;
     for (int s = 0; s < slices; s++) {
         auto main_thread = sApp->main_thread_data(s);
 
@@ -666,10 +696,13 @@ extern bool logging_in_test;
 
 void log_message_yaml(int thread_num, char levelchar, const char *yaml);
 void log_message_preformatted(int thread_num, LogLevelVerbosity level, std::string_view msg);
+void logging_report_replay_output(std::string_view description,
+                                  const std::map<std::string, YamlFormatter::SimpleValue> &details);
 int logging_stdout_fd(void);
 void logging_init_global(void);
 void logging_init_global_child();
 int logging_close_global(int exitcode);
+void logging_generation_io_error(const char *operation, int error);
 void logging_print_log_file_name();
 void logging_restricted(LogLevelVerbosity level, const char *fmt, ...);
 void logging_printf(LogLevelVerbosity level, const char *msg, ...) ATTRIBUTE_PRINTF(2, 3);
@@ -698,11 +731,13 @@ void logging_flush(void);
 void logging_init(const struct test *test);
 void logging_init_child_preexec();
 void logging_finish();
-TestResult logging_print_results(std::span<const ChildExitStatus> status, const struct test *test);
+TestResult logging_print_results(std::span<const ChildExitStatus> status, const struct test *test,
+                                 const ChildExitStatus *replay_output_digest_error = nullptr);
 int log_skip_or_print(SkipCategory cat, const char *fmt, ...) ATTRIBUTE_PRINTF(2, 3);
 
 /* random.cpp */
 void random_init_global(const char *argument);
+RandomSeedResult random_load_seed_checked(std::string_view seed);
 void random_advance_seed() noexcept;
 void random_restore_seed() noexcept;
 std::string random_format_seed();

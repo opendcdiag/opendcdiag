@@ -4,10 +4,47 @@
  */
 
 #include "crosscheck_state.hpp"
+#include "sandstone_config.h"
+
+#if SANDSTONE_SSL_BUILD
+#include "sandstone_ssl.h"
+#endif
 
 #include <set>
 
 namespace SandstoneCrossCheck {
+
+bool decode_digest(std::string_view text, Digest &digest)
+{
+    if (text.size() != digest.size() * 2)
+        return false;
+    Digest decoded;
+    auto nibble = [](char c) {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    for (size_t i = 0; i < decoded.size(); ++i) {
+        int hi = nibble(text[2 * i]), lo = nibble(text[2 * i + 1]);
+        if (hi < 0 || lo < 0)
+            return false;
+        decoded[i] = uint8_t(hi * 16 + lo);
+    }
+    digest = decoded;
+    return true;
+}
+
+std::string format_digest(const Digest &digest)
+{
+    constexpr char hex[] = "0123456789abcdef";
+    std::string result(digest.size() * 2, '0');
+    for (size_t i = 0; i < digest.size(); ++i) {
+        result[2 * i] = hex[digest[i] >> 4];
+        result[2 * i + 1] = hex[digest[i] & 15];
+    }
+    return result;
+}
 
 std::span<const std::byte> CapturedSlot::bytes() const
 {
@@ -15,6 +52,36 @@ std::span<const std::byte> CapturedSlot::bytes() const
     assert(count <= size_t(std::numeric_limits<ptrdiff_t>::max() - 1) / size);
     assert(storage || count == 0);
     return { static_cast<const std::byte *>(storage.get()), count * size };
+}
+
+bool hash_captured_map(const OutputMap &outputs, uint8_t digest[32])
+{
+#if SANDSTONE_SSL_BUILD
+    if (!OpenSSLWorking)
+        return false;
+
+    std::vector<std::byte> stream;
+    auto append_length = [&](uint64_t length) {
+        for (unsigned i = 0; i < 8; ++i) {
+            stream.push_back(std::byte(length & 0xff));
+            length >>= 8;
+        }
+    };
+    for (const auto &[name, slot] : outputs) {
+        append_length(name.size());
+        auto name_bytes = std::as_bytes(std::span(name.data(), name.size()));
+        stream.insert(stream.end(), name_bytes.begin(), name_bytes.end());
+        auto payload = slot.bytes();
+        append_length(payload.size());
+        if (!payload.empty())
+            stream.insert(stream.end(), payload.begin(), payload.end());
+    }
+    return sha256_hash(stream.data(), stream.size(), digest);
+#else
+    (void)outputs;
+    (void)digest;
+    return false;
+#endif
 }
 
 OutputMatch compare_output(const CapturedSlot &expected, const void *actual, size_t count)

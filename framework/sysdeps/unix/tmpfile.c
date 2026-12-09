@@ -19,6 +19,50 @@
 #include <stdint.h>
 #include <inttypes.h>
 
+int sandstone_generation_open(char *name_template, const char *destination)
+{
+    (void)destination;
+#ifdef __linux__
+    return mkostemp(name_template, O_CLOEXEC);
+#else
+    int fd = mkstemp(name_template);
+    if (fd >= 0 && fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) {
+        int saved = errno;
+        close(fd);
+        unlink(name_template);
+        errno = saved;
+        return -1;
+    }
+    return fd;
+#endif
+}
+
+int sandstone_generation_publish(const char *staging, const char *destination)
+{
+#if defined(__linux__) && defined(SYS_renameat2)
+    return syscall(SYS_renameat2, AT_FDCWD, staging, AT_FDCWD, destination, 1 /* RENAME_NOREPLACE */);
+#else
+    errno = ENOTSUP;
+    return -1;
+#endif
+}
+
+int sandstone_generation_open_log(const char *path, const char *destination, int flags, int mode)
+{
+    (void)destination;
+#ifdef O_NOFOLLOW
+    return open(path, flags | O_NOFOLLOW, mode);
+#else
+    errno = ENOTSUP;
+    return -1;
+#endif
+}
+
+void sandstone_generation_remove(const char *path)
+{
+    unlink(path);
+}
+
 #if !defined(__linux__)
 #  ifndef MFD_CLOEXEC
 #    define memfd_create(name, flags)   -1

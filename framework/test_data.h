@@ -55,6 +55,10 @@ struct Common
         CallbackCalled = 0x0001,
         CrossCheckFailure = 0x0002, // first failure uses cross-check placement, not assigned device
         CrossCheckNoMajority = 0x0020,
+        ReplayActivationRejected = 0x0040,
+        UnfinishedIgnoredFailure = 0x0080, // keep diagnostics, but not device attribution
+        ReplayOutputMismatch = 0x0100,
+        ReplayOutputDigestError = 0x0200,
     };
     uint32_t thread_flags;
     friend constexpr inline uint32_t operator|(Flag f1, Flag f2)
@@ -72,6 +76,10 @@ struct Common
     {
         assert((fail_time > MonotonicTimePoint{}) == (failing_cpu_plus_1 > 0));
         return fail_time > MonotonicTimePoint{};
+    }
+    bool has_attributable_failure() const
+    {
+        return has_failed() && !(thread_flags & Flag::UnfinishedIgnoredFailure);
     }
     bool has_skipped() const
     {
@@ -116,6 +124,7 @@ struct alignas(64) TestCommon : Common
         Common::init();
         inner_loop_count = inner_loop_count_at_fail = 0;
         previous_cpu = LogicalProcessor::None;
+        tid.store(0, std::memory_order_relaxed);
     }
 };
 } // namespace PerThreadData

@@ -271,36 +271,32 @@ std::string build_failure_mask_for_topology(const struct test* test)
 {
     UNUSED_ARGS(test);
 
-    std::string mask;
-    int total_fail_count = 0;
+    std::vector<bool> failing_devices;
+    for_each_test_thread([&](PerThreadData::Test *data, int, int device) {
+        if (data->has_attributable_failure()) {
+            if (failing_devices.empty())
+                failing_devices.resize(device_count());
+            failing_devices[device] = true;
+        }
+    });
+    if (failing_devices.empty())
+        return {};
 
+    std::string mask;
     for (const auto& device : Topology::topology().devices) {
-        std::string device_mask;
+        if (!mask.empty())
+            mask += ':';
 
         for (const auto& group : device.groups) {
             for (const auto& wq : group.wqs) {
                 assert(wq.wq);
-                const int thread = wq.wq->wq();
-                assert((thread >= 0 && thread < thread_count()));
-
-                auto *data = sApp->test_thread_data(thread);
-                if (data->has_failed()) {
-                    ++total_fail_count;
-                    device_mask += 'X';
-                } else {
-                    device_mask += '.';
-                }
+                const int index = wq.wq->wq();
+                assert(index >= 0 && index < device_count());
+                mask += failing_devices[index] ? 'X' : '.';
             }
         }
-
-        if (!mask.empty())
-            mask += ':';
-
-        mask += device_mask;
     }
 
-    if (total_fail_count == 0)
-        return {};
     return mask;
 }
 

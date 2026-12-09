@@ -7,13 +7,16 @@
 #define SANDSTONE_CROSSCHECK_STATE_HPP
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <functional>
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -26,6 +29,17 @@
 enum class LogicalProcessor : int;
 
 namespace SandstoneCrossCheck {
+
+using Digest = std::array<uint8_t, 32>;
+
+struct ReplayReference {
+    std::string seed;
+    Digest input;
+    std::optional<Digest> output;
+};
+
+bool decode_digest(std::string_view text, Digest &digest);
+std::string format_digest(const Digest &digest);
 
 template<typename T> inline constexpr char CAPTURE_TYPE_TOKEN = 0;
 
@@ -41,6 +55,8 @@ struct CapturedSlot {
 };
 
 using OutputMap = std::map<std::string, CapturedSlot, std::less<>>;
+
+bool hash_captured_map(const OutputMap &outputs, uint8_t digest[32]);
 
 struct ThreadOutputs {
     OutputMap snapshots;

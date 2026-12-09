@@ -57,6 +57,14 @@ void signals_init_global()
      setup_signals(termination_signals);
 }
 
+bool signals_ignore_broken_pipe()
+{
+    struct sigaction sa = {};
+    sigemptyset(&sa.sa_mask);
+    sa.sa_handler = SIG_IGN;
+    return sigaction(SIGPIPE, &sa, nullptr) == 0;
+}
+
 void signals_init_child()
 {
     // create a new session so the parent will get SIGHUP/SIGINT instead of us

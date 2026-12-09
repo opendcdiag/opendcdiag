@@ -152,21 +152,76 @@ void check_output_submission(const OutputSubmission &submission, const void *act
                         "%s", description.c_str());
 }
 
+bool verify_replay_inputs()
+{
+    if (!sApp->shmem->cfg.has_replay)
+        return true;
+    const auto &expected = sApp->shmem->cfg.replay_input_digest;
+    Digest actual;
+    if (!hash_captured_map(sApp->crosscheck_state.inputs, actual.data())) {
+        log_message_preformatted(-1, LOG_LEVEL_QUIET, "E> Replay input SHA-256 digest error");
+        sApp->main_thread_data()->thread_flags |=
+                uint32_t(PerThreadData::Common::Flag::ReplayActivationRejected);
+        return false;
+    }
+    if (actual == expected)
+        return true;
+    if (sApp->shmem->cfg.ud_on_failure)
+        ud2();
+    logging_mark_thread_failed(-1);
+    log_message_preformatted(-1, LOG_LEVEL_QUIET,
+                             stdprintf("E> Replay input mismatch: expected %s, actual %s",
+                                       format_digest(expected).c_str(), format_digest(actual).c_str()));
+    return false;
+}
+
+static VerificationResult verify_replay_outputs()
+{
+    const auto &expected = sApp->shmem->cfg.replay_output_digest;
+    const auto &thread_outputs = sApp->crosscheck_state.thread_outputs;
+    bool mismatch = false;
+    for (int thread = 0; thread < sApp->thread_count; ++thread) {
+        if (sApp->test_thread_data(thread)->thread_state.load(std::memory_order_relaxed) != thread_succeeded)
+            continue;
+        Digest actual;
+        if (!hash_captured_map(thread_outputs[thread].snapshots, actual.data())) {
+            logging_report_replay_output(
+                    stdprintf("Replay output SHA-256 digest error (test thread %d)", thread),
+                    { { "thread", thread } });
+            return VerificationResult::ReplayOutputDigestError;
+        }
+        if (actual != expected) {
+            auto expected_hex = format_digest(expected);
+            auto actual_hex = format_digest(actual);
+            logging_report_replay_output(
+                    stdprintf("Replay output mismatch: expected %s, actual %s (test thread %d)",
+                              expected_hex.c_str(), actual_hex.c_str(), thread),
+                    { { "thread", thread }, { "expected", expected_hex }, { "actual", actual_hex } });
+            mismatch = true;
+        }
+    }
+    if (mismatch) {
+        sApp->main_thread_data()->thread_flags |= uint32_t(PerThreadData::Common::Flag::ReplayOutputMismatch);
+        return VerificationResult::Failed;
+    }
+    return VerificationResult::Complete;
+}
+
 VerificationResult verify_outputs()
 {
     const auto &state = sApp->crosscheck_state;
     assert(sApp->test_phase == SandstoneApplication::TestPhase::Framework);
     bool preexisting_failure = sApp->main_thread_data()->has_failed();
-    bool any_successful_worker = false;
+    int successful_workers = 0;
     for (int worker = 0; worker < sApp->thread_count; ++worker) {
         auto *thread = sApp->test_thread_data(worker);
         preexisting_failure |= thread->has_failed();
         if (thread->thread_state.load(std::memory_order_relaxed) == thread_succeeded)
-            any_successful_worker = true;
+            ++successful_workers;
     }
     if (preexisting_failure)
         return VerificationResult::Failed;
-    if (!any_successful_worker)
+    if (successful_workers == 0)
         return VerificationResult::Complete;
     // Classification of every name precedes reporting, which changes worker outcomes.
     const auto conclusions = state.classify_outputs();
@@ -248,7 +303,27 @@ VerificationResult verify_outputs()
     }
     if (has_data_mismatch)
         return VerificationResult::Failed;
-    return has_incompatible_outputs ? VerificationResult::Invalid : VerificationResult::Complete;
+    if (has_incompatible_outputs)
+        return VerificationResult::Invalid;
+    if (sApp->generating && successful_workers == sApp->thread_count && !conclusions.empty()) {
+        for (const auto &result : conclusions) {
+            if (result.groups.front().size() != size_t(sApp->thread_count)) {
+                log_error("Cross-check output '%s': incomplete test-thread submissions for reference generation",
+                          result.name.data());
+                return VerificationResult::Failed;
+            }
+        }
+        if (!state.inputs.empty()) {
+            if (!hash_captured_map(state.thread_outputs[0].snapshots,
+                                   sApp->generation_result->output.data())) {
+                log_message_preformatted(-1, LOG_LEVEL_QUIET,
+                                         SANDSTONE_LOG_ERROR "Generation SHA-256 digest error");
+                return VerificationResult::Failed;
+            }
+            sApp->generation_result->ready = true;
+        }
+    }
+    return sApp->shmem->cfg.has_replay_output ? verify_replay_outputs() : VerificationResult::Complete;
 }
 
 } // namespace SandstoneCrossCheck

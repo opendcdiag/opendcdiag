@@ -1,0 +1,5 @@
+# Copyright 2026 Intel Corporation.
+# SPDX-License-Identifier: Apache-2.0
+# Same independent framing as lcg1-input.list, in name order:
+# replay_extra = 109, replay_output = 146. The fixture submits replay_output first.
+selftest_replay:10 seed=LCG:1 in=9f8bd51fb5bc85cd8a57866dc8007edda713677efed64759a6ce0f8116c5edb9 out=5f7fdb33160c79922611470b31838f9ef4d685abfe34f5eda47231c0c8eb6418

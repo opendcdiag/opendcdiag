@@ -14,6 +14,7 @@
 #include <float.h>
 #include <locale.h>
 #include <inttypes.h>
+#include <random>
 #include <type_traits>
 
 #ifdef __x86_64__
@@ -483,16 +484,18 @@ static_assert(TypeToDataType<__float128>::Type == Float128Data);
 #endif
 } // namespace
 
-// dummy mocks to allow new_random_xxx() compilation
-__attribute__((weak)) uint32_t random32() {
-    return random();
+// Standalone RNG stubs for the float generation interface tests.
+static std::minstd_rand float_test_rng(1);
+
+uint32_t random32()
+{
+    return uint32_t(float_test_rng());
 }
-uint64_t set_random_bits(unsigned num_bits_to_set, uint32_t bitwidth) {
-    if (bitwidth > 64) {
-        assert(!"bitwidth > 64");
-    }
-    uint64_t r = random32();
-    r <<= 32;
+
+uint64_t set_random_bits(unsigned, uint32_t bitwidth)
+{
+    assert(bitwidth <= 64);
+    uint64_t r = uint64_t(random32()) << 32;
     r |= random32();
     return r & MASK(bitwidth);
 }
@@ -885,6 +888,7 @@ int test_floats_prototypes_cpp(void)
 }
 
 TEST(FloatGeneration, new_random_float_prototypes) {
+    float_test_rng.seed(1);
     // briefly verify C interface
     ASSERT_EQ(0, test_floats_prototypes_c());
     ASSERT_EQ(0, test_floats_prototypes_cpp());

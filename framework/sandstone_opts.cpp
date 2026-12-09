@@ -99,6 +99,7 @@ enum {
     temperature_threshold_option,
     test_delay_option,
     test_list_file_option,
+    generate_test_list_file_option,
     test_list_randomize_option,
     test_tests_option,
     timeout_option,
@@ -199,6 +200,7 @@ static struct option long_options[]  = {
     { "temperature-threshold", required_argument, nullptr, temperature_threshold_option },
     { "test-delay", required_argument, nullptr, test_delay_option },
     { "test-list-file", required_argument, nullptr, test_list_file_option },
+    { "generate-test-list-file", required_argument, nullptr, generate_test_list_file_option },
     { "test-list-randomize", no_argument, nullptr, test_list_randomize_option },
     { "test-time", required_argument, nullptr, 't' },   // repeated below
     { "force-test-time", no_argument, nullptr, force_test_time_option },
@@ -273,6 +275,8 @@ Common command-line options are:
      Specify the maximum number of tests to execute. Limits the number of tests
      run to <NUMBER> per program invocation.
  --max-test-loop-count <NUMBER>
+     With --generate-test-list-file, generate NUMBER independent seed cases per
+     selected test (default 1; must be positive). --quick does not change this count.
      Specifies how many times each test executes its main loop. This option
      augments the time-based options in that the test will end if either the
      test time condition is exceeded, or the test-max-loop-count is exhausted.
@@ -294,9 +298,10 @@ Common command-line options are:
      <test> is a test's ID (see the -l option), a wildcard matching test IDs.
      or a test group (starting with @).
      --disable='*' succeeds even when no test IDs match.
- --ignore-os-error, --ignore-timeout
+ --ignore-os-errors, --ignore-timeout
      Continue execution of Sandstone even if a test encounters an operating
-     system error (this includes tests timing out).
+     system error (this includes tests timing out). A failure from a completed
+     slice still counts.
  --ignore-unknown-tests
      Ignore unknown tests specified with --enable, --disable, or test list file.
  -h, --help
@@ -346,7 +351,18 @@ Common command-line options are:
  --test-list-file <file path>
      Specifies the tests to run in a text file. This will run the tests in the
      order they appear in the file and also allows you to vary the individual
-     test durations. See the User Guide for details.
+     test durations. Rows use: test[:duration] [seed=ENGINE:STATE in=SHA256 [out=SHA256]].
+     The seed and input digest must appear together in that order, optionally
+     followed by the output digest. Digests contain 64 hexadecimal digits.
+     Replay restores the row's seed on every attempt, checks captured inputs
+     before starting workers, and checks recorded outputs after local Cross-Check.
+     Blank lines and # comments are allowed. See the User Guide for details.
+ --generate-test-list-file <new file path>
+     Generate durationless seed/input/output reference rows for selected
+     tests. Default one independent case per test; --max-test-loop-count sets N.
+     All workers must pass; skips or missing captures omit a row. Any failure or
+     error prevents publication of the entire file. No stdout, overwrite, loading,
+     durations, retries, slicing, frequency variation, or list cycling. See docs/replay.md.
  --test-list-randomize
      Randomizes the order in which tests are executed.
  --test-delay <time in ms>
@@ -549,6 +565,13 @@ struct ProgramOptionsParser {
                 opts_map.emplace(opt, true);
                 break;
 
+            case generate_test_list_file_option:
+                if (!opts_map.emplace(opt, optarg).second) {
+                    fprintf(ERR_STREAM, "--generate-test-list-file may only be specified once\n");
+                    return EX_USAGE;
+                }
+                break;
+
             // 1:1
 #ifndef NDEBUG
             case gdb_server_option:
@@ -732,6 +755,23 @@ struct ProgramOptionsParser {
     // validate dynamic conditions, like other conflicting arguments' presence.
     int validate_args() const
     {
+        if (opts_map.contains(generate_test_list_file_option)) {
+            constexpr int conflicting_options[] = {
+                test_list_file_option, 't', 'T', one_sec_option, thirty_sec_option,
+                two_min_option, five_min_option, service_option, force_test_time_option,
+                strict_runtime_option, max_test_count_option, test_tests_option,
+                inject_idle_option, test_delay_option,
+#if SANDSTONE_FREQUENCY_MANAGER
+                vary_frequency, vary_uncore_frequency,
+#endif
+            };
+            for (int opt : conflicting_options) {
+                if (opts_map.contains(opt)) {
+                    fprintf(ERR_STREAM, "--generate-test-list-file conflicts with diagnostic scheduling controls\n");
+                    return EX_USAGE;
+                }
+            }
+        }
         return EXIT_SUCCESS;
     }
 
@@ -1302,6 +1342,23 @@ struct ProgramOptionsParser {
             }
         }
 
+        if (auto path = string_opt_for(generate_test_list_file_option)) {
+            opts.generate_test_list_file_path = path;
+            if (auto count = string_opt_for(max_test_loop_count_option)) {
+                auto n = ParseIntArgument<>{ .name = "--max-test-loop-count", .min = 1 }(count);
+                if (!n)
+                    return EX_USAGE;
+                app_cfg->generation_cases = *n;
+            }
+            if ((opts_map.contains(retest_on_failure_option) && app_cfg->retest_count != 0)
+                    || (opts_map.contains(total_retest_on_failure) && app_cfg->total_retest_count != 0)
+                    || (opts_map.contains(max_cores_per_slice_option) && opts.max_cores_per_slice != -1)) {
+                fprintf(ERR_STREAM, "Generation requires disabled retry and slicing controls\n");
+                return EX_USAGE;
+            }
+            opts.max_cores_per_slice = -1;
+            app_cfg->retest_count = app_cfg->total_retest_count = 0;
+        }
         return EXIT_SUCCESS;
     }
 
