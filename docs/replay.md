@@ -70,18 +70,22 @@ to transfer across different representations or endianness.
 Use a new named destination, for example:
 
 ```sh
-opendcdiag -e my_test -s LCG:1 --generate-test-list-file references.list
+opendcdiag -e my_test -s LCG:1 --max-test-loop-count=5 --generate-test-list-file references.list
 opendcdiag --test-list-file references.list --quick
 ```
 
 Generation traverses the selected tests once, in selection order (or the initial
-shuffled order with `--test-list-randomize`). Each selected test gets one case.
-Each test thread's framework loop limit is one; batched `TEST_LOOP` bodies keep
-their usual batch granularity. All configured test threads participate in one
-unsliced case. Generation does not fracture, retry, cycle the list, or schedule a
-workload duration. Explicit duration, repetition (including `--max-test-loop-count`),
-retry, slicing, and frequency variation controls conflict with this mode; disabled
-retries, disabled slicing, `--quick`, and a watchdog timeout are allowed.
+shuffled order with `--test-list-randomize`). Each selected test gets one case by
+default. In generation, a positive `--max-test-loop-count=N` instead requests N
+independent initializations, distinct starting seeds, test-thread intervals, and
+cleanups. `--quick` cannot change N in either argument order. Each test thread's
+framework loop limit is one; batched `TEST_LOOP` bodies keep their usual batch
+granularity. All configured test threads participate in one unsliced case. Generation
+does not fracture, retry, cycle the list, or schedule a workload duration.
+Explicit duration, repetition, retry, slicing, and frequency variation controls
+conflict with this mode; disabled retries, disabled slicing, and a watchdog
+timeout are allowed.
+Fixed or constant RNG controls cannot generate multiple distinct cases of a test.
 
 An eligible case must initialize successfully, capture inputs and a complete,
 matching Cross-Check output map for every configured test thread, pass every

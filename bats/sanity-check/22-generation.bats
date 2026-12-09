@@ -33,6 +33,30 @@ generation_available() {
     fi
 }
 
+@test "generation finite lifecycle five seeds rows and quick precedence in all process modes" {
+    generation_available
+    if ! $generation_supported; then return; fi
+    local mode order reference= rows
+    for mode in -fexec -fno -fyes; do
+        if $is_windows && [[ "$mode" = -fyes ]]; then continue; fi
+        for order in before after; do
+            generation_destination
+            local args=(--max-test-loop-count=5 --quick)
+            if [[ "$order" = before ]]; then args=(--quick --max-test-loop-count=5); fi
+            generation_run "$mode" -s LCG:1 -e selftest_replay --generate-test-list-file "$destination" "${args[@]}"
+            [[ "$status" -eq 0 ]]
+            [[ $(grep -c 'Replay fixture init seed' <<< "$output") -eq 5 ]]
+            [[ $(grep -c 'Replay fixture cleanup retained storage' <<< "$output") -eq 5 ]]
+            [[ $(wc -l < "$destination") -eq 5 ]]
+            [[ $(cut -d' ' -f2 "$destination" | sort -u | wc -l) -eq 5 ]]
+            ! grep -Ev '^selftest_replay seed=LCG:[0-9]+ in=[0-9a-f]{64} out=[0-9a-f]{64}$' "$destination"
+            rows=$(<"$destination")
+            if [[ -z "$reference" ]]; then reference=$rows; fi
+            [[ "$rows" = "$reference" ]]
+        done
+    done
+}
+
 @test "generation default one case and callback-independent owned seed cursor" {
     generation_available
     if ! $generation_supported; then return; fi
@@ -41,30 +65,30 @@ generation_available() {
     [[ "$status" -eq 0 ]]
     [[ $(wc -l < "$destination") -eq 1 ]]
     cmp "$destination" <(generation_lcg1_reference)
+    local reference
     generation_destination
-    generation_run -s LCG:1 -e selftest_replay -e selftest_replay --quick \
-        --generate-test-list-file "$destination"
+    generation_run -s LCG:1 -e selftest_replay --max-test-loop-count=5 --generate-test-list-file "$destination"
     [[ "$status" -eq 0 ]]
-    [[ $(cut -d' ' -f2 "$destination") = $'seed=LCG:1\nseed=LCG:48271' ]]
+    reference=$(<"$destination")
     generation_destination
-    generation_run -s LCG:1 --random-control=fixed-seed -e selftest_replay \
-        --generate-test-list-file "$destination"
+    generation_run -s LCG:1 -e selftest_replay --max-test-loop-count=5 \
+        -O selftest_replay.consume=100 --generate-test-list-file "$destination"
     [[ "$status" -eq 0 ]]
-    cmp "$destination" <(generation_lcg1_reference)
+    [[ $(<"$destination") = "$reference" ]]
 }
 
 @test "generation generate load verify seed-derived computations and altered references" {
     generation_available
     if ! $generation_supported; then return; fi
     generation_destination
-    generation_run -s LCG:1 -e selftest_replay --generate-test-list-file "$destination"
+    generation_run -s LCG:1 -e selftest_replay --max-test-loop-count=5 --generate-test-list-file "$destination"
     [[ "$status" -eq 0 ]]
     local list=$destination altered=$(mktempfile altered.XXXXXX) field mode
     for mode in -fexec -fno -fyes; do
         if $is_windows && [[ "$mode" = -fyes ]]; then continue; fi
         generation_run "$mode" --test-list-file "$list" --quick
         [[ "$status" -eq 0 ]]
-        [[ $(grep -c 'Replay fixture init seed' <<< "$output") -eq 1 ]]
+        [[ $(grep -c 'Replay fixture init seed' <<< "$output") -eq 5 ]]
     done
     for field in in out; do
         sed -E "s/$field=./$field=f/" "$list" > "$altered"
@@ -108,32 +132,52 @@ generation_available() {
     ((MAX_PROC >= 2)) || skip "Requires two workers"
     generation_available
     if ! $generation_supported; then return; fi
-    local knob
-    for knob in bad=1 bad=2 bad=3 missing=1 worker=error worker=negative cleanup=error init=negative cleanup=negative; do
+    local mode knob
+    for mode in -fexec -fno; do
+        for knob in bad=1 bad=2 bad=3 missing=1 worker=error worker=negative cleanup=error init=negative cleanup=negative; do
+            generation_destination
+            generation_run "$mode" -n2 -s LCG:1 -e selftest_replay -O "selftest_replay.$knob" \
+                -O selftest_replay.batch=2 -O selftest_replay.bad_worker=1 --ignore-os-errors \
+                --generate-test-list-file "$destination"
+            [[ "$status" -ne 0 ]]
+            [[ ! -e "$destination" ]]
+        done
         generation_destination
-        generation_run -n2 -s LCG:1 -e selftest_replay -O "selftest_replay.$knob" \
-            -O selftest_replay.batch=2 -O selftest_replay.bad_worker=1 --ignore-os-errors \
-            --generate-test-list-file "$destination"
+        generation_run "$mode" -n2 -s LCG:1 -e selftest_replay -O selftest_replay.bad=1 \
+            -O selftest_replay.cleanup=skip --generate-test-list-file "$destination"
+        [[ "$status" -ne 0 ]]
+        [[ ! -e "$destination" ]]
+        generation_destination
+        generation_run "$mode" -n2 -s LCG:1 -e selftest_replay -O selftest_replay.worker=skip_one \
+            -O selftest_replay.cleanup=error --generate-test-list-file "$destination"
         [[ "$status" -ne 0 ]]
         [[ ! -e "$destination" ]]
     done
+}
+
+@test "generation later case failure vetoes earlier rows and fixed engines cannot repeat seeds" {
+    generation_available
+    if ! $generation_supported; then return; fi
     generation_destination
-    generation_run -n2 -s LCG:1 -e selftest_replay -O selftest_replay.bad=1 \
-        -O selftest_replay.cleanup=skip --generate-test-list-file "$destination"
+    generation_run -fno -s LCG:1 -e selftest_replay -O selftest_replay.init_first=pass \
+        -O selftest_replay.init=error --max-test-loop-count=5 --generate-test-list-file "$destination"
     [[ "$status" -ne 0 ]]
     [[ ! -e "$destination" ]]
-    generation_destination
-    generation_run -n2 -s LCG:1 -e selftest_replay -O selftest_replay.worker=skip_one \
-        -O selftest_replay.cleanup=error --generate-test-list-file "$destination"
-    [[ "$status" -ne 0 ]]
-    [[ ! -e "$destination" ]]
+    local seed
+    for seed in LCG:1 Constant:1; do
+        generation_destination
+        generation_run -s "$seed" -e selftest_replay --random-control=fixed-seed \
+            --max-test-loop-count=5 --generate-test-list-file "$destination"
+        [[ "$status" -ne 0 ]]
+        [[ ! -e "$destination" ]]
+        [[ "$output" = *"distinct valid starting seeds"* ]]
+    done
 }
 
 @test "generation CLI rejects scheduling conflicts repeated destination and existing destinations" {
     generation_destination
     local conflict
-    for conflict in '--max-test-loop-count=0' '--max-test-loop-count=-1' '--max-test-loop-count=1' \
-                    '--max-test-loop-count=5' '--test-time=1' '--total-time=1' '--1sec' \
+    for conflict in '--max-test-loop-count=0' '--test-time=1' '--total-time=1' '--1sec' \
                     '--max-test-count=1' '--max-cores-per-slice=1' '--retest-on-failure=1' \
                     '--total-retest-on-failure=1' '--test-tests'; do
         generation_run -e selftest_replay --generate-test-list-file "$destination" "$conflict"

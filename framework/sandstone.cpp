@@ -1266,27 +1266,30 @@ int main(int argc, char **argv)
         uint64_t case_id = 0;
         bool clean = true;
         for (auto it = first; clean && it != test_set->end(); ++it) {
-            if (last_signal().signal) {
-                clean = false;
-                break;
-            }
-            auto seed = cursor.next();
-            if (!seed) {
-                logging_printf(LOG_LEVEL_QUIET, "Generation requires a valid starting seed\n");
-                clean = false;
-                break;
-            }
+            cursor.begin_test();
+            for (int n = 0; clean && n < sApp->generation_cases; ++n) {
+                if (last_signal().signal) {
+                    clean = false;
+                    break;
+                }
+                auto seed = cursor.next();
+                if (!seed) {
+                    logging_printf(LOG_LEVEL_QUIET, "Generation requires distinct valid starting seeds; fixed/constant RNG is incompatible\n");
+                    clean = false;
+                    break;
+                }
 #if SANDSTONE_SSL_BUILD
-            // In loaded SSL exec mode, the parent has not needed OpenSSL until now.
-            static const bool ssl_ready = sandstone_ssl_init_checked();
+                // In loaded SSL exec mode, the parent has not needed OpenSSL until now.
+                static const bool ssl_ready = sandstone_ssl_init_checked();
 #else
-            constexpr bool ssl_ready = false;
+                constexpr bool ssl_ready = false;
 #endif
-            auto result = run_generation_case(it->test, *seed, ++case_id, ssl_ready);
-            if (result > TestResult::Passed)
-                clean = false;
-            else if (result == TestResult::Passed)
-                clean = generation_write_row(it->test->id, *seed);
+                auto result = run_generation_case(it->test, *seed, ++case_id, ssl_ready);
+                if (result > TestResult::Passed)
+                    clean = false;
+                else if (result == TestResult::Passed)
+                    clean = generation_write_row(it->test->id, *seed);
+            }
         }
         postcleanup_tests();
         // Only this explicit clean-completion path may publish. Interruption cleanup aborts.

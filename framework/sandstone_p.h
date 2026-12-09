@@ -339,6 +339,7 @@ struct SandstoneApplicationConfig {
     int total_retest_count = -2;
     int max_test_count = INT_MAX;
     int max_test_loop_count = 0;
+    int generation_cases = 1;
 
     static constexpr int DefaultTemperatureThreshold = -1;
     int thermal_throttle_temp = DefaultTemperatureThreshold;

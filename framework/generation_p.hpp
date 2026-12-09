@@ -9,15 +9,18 @@
 #include "sandstone_p.h"
 
 #include <optional>
+#include <set>
 
 class GenerationSeedCursor
 {
     std::string cursor;
+    std::set<std::string> seeds;
 public:
     explicit GenerationSeedCursor(std::string seed) : cursor(std::move(seed)) {}
+    void begin_test() { seeds.clear(); }
     std::optional<std::string> next()
     {
-        if (random_load_seed_checked(cursor) != RandomSeedResult::Success)
+        if (!seeds.insert(cursor).second || random_load_seed_checked(cursor) != RandomSeedResult::Success)
             return std::nullopt;
         std::string current = cursor;
         random_advance_seed();

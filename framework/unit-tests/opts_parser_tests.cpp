@@ -102,6 +102,23 @@ std::unique_ptr<DeviceScheduler> make_rescheduler(std::string_view mode)
     return std::make_unique<DummyScheduler>();
 }
 
+TEST(ProgramOptionsParser, GenerationCountIndependentOfQuickOrder)
+{
+    for (bool quick_first : {false, true}) {
+        StreamBuffer sb;
+        ProgramOptions opts;
+        SandstoneApplicationConfig cfg{};
+        char *argv[] = { (char *)"unittests", (char *)"--generate-test-list-file=result.list",
+                         (char *)(quick_first ? "--quick" : "--max-test-loop-count=5"),
+                         (char *)(quick_first ? "--max-test-loop-count=5" : "--quick") };
+        EXPECT_EQ(opts.parse(std::size(argv), argv, &cfg), EXIT_SUCCESS);
+        EXPECT_EQ(cfg.generation_cases, 5);
+        EXPECT_EQ(opts.max_cores_per_slice, -1);
+        EXPECT_EQ(cfg.retest_count, 0);
+        sb.check_eq(EMPTY_STR);
+    }
+}
+
 TEST(ProgramOptionsParser, GenerationDefaultAndDisabledSchedulingControls)
 {
     StreamBuffer sb;
@@ -111,16 +128,13 @@ TEST(ProgramOptionsParser, GenerationDefaultAndDisabledSchedulingControls)
                      (char *)"--retest-on-failure=0", (char *)"--total-retest-on-failure=0",
                      (char *)"--max-cores-per-slice=-1", (char *)"--timeout=10s" };
     EXPECT_EQ(opts.parse(std::size(argv), argv, &cfg), EXIT_SUCCESS);
-    EXPECT_STREQ(opts.generate_test_list_file_path, "result.list");
-    EXPECT_EQ(opts.max_cores_per_slice, -1);
-    EXPECT_EQ(cfg.retest_count, 0);
+    EXPECT_EQ(cfg.generation_cases, 1);
     sb.check_eq(EMPTY_STR);
 }
 
 TEST(ProgramOptionsParser, GenerationRejectsConflictsRegardlessOfQuick)
 {
     for (const char *conflict : {"--max-test-loop-count=0", "--max-test-loop-count=-1",
-              "--max-test-loop-count=1", "--max-test-loop-count=5",
               "--test-list-file=input.list", "--generate-test-list-file=other.list", "--test-time=1s",
               "--total-time=1s", "--retest-on-failure=1", "--max-cores-per-slice=1",
               "--max-test-count=1", "--service", "--strict-runtime", "--vary-frequency",

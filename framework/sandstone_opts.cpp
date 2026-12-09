@@ -275,6 +275,8 @@ Common command-line options are:
      Specify the maximum number of tests to execute. Limits the number of tests
      run to <NUMBER> per program invocation.
  --max-test-loop-count <NUMBER>
+     With --generate-test-list-file, generate NUMBER independent seed cases per
+     selected test (default 1; must be positive). --quick does not change this count.
      Specifies how many times each test executes its main loop. This option
      augments the time-based options in that the test will end if either the
      test time condition is exceeded, or the test-max-loop-count is exhausted.
@@ -356,7 +358,8 @@ Common command-line options are:
      before starting workers, and checks recorded outputs after local Cross-Check.
      Blank lines and # comments are allowed. See the User Guide for details.
  --generate-test-list-file <new file path>
-     Generate durationless seed/input/output reference rows, one case per selected test.
+     Generate durationless seed/input/output reference rows for selected
+     tests. Default one independent case per test; --max-test-loop-count sets N.
      All workers must pass; skips or missing captures omit a row. Any failure or
      error prevents publication of the entire file. No stdout, overwrite, loading,
      durations, retries, slicing, frequency variation, or list cycling. See docs/replay.md.
@@ -757,7 +760,7 @@ struct ProgramOptionsParser {
                 test_list_file_option, 't', 'T', one_sec_option, thirty_sec_option,
                 two_min_option, five_min_option, service_option, force_test_time_option,
                 strict_runtime_option, max_test_count_option, test_tests_option,
-                inject_idle_option, test_delay_option, max_test_loop_count_option,
+                inject_idle_option, test_delay_option,
 #if SANDSTONE_FREQUENCY_MANAGER
                 vary_frequency, vary_uncore_frequency,
 #endif
@@ -1341,6 +1344,12 @@ struct ProgramOptionsParser {
 
         if (auto path = string_opt_for(generate_test_list_file_option)) {
             opts.generate_test_list_file_path = path;
+            if (auto count = string_opt_for(max_test_loop_count_option)) {
+                auto n = ParseIntArgument<>{ .name = "--max-test-loop-count", .min = 1 }(count);
+                if (!n)
+                    return EX_USAGE;
+                app_cfg->generation_cases = *n;
+            }
             if ((opts_map.contains(retest_on_failure_option) && app_cfg->retest_count != 0)
                     || (opts_map.contains(total_retest_on_failure) && app_cfg->total_retest_count != 0)
                     || (opts_map.contains(max_cores_per_slice_option) && opts.max_cores_per_slice != -1)) {

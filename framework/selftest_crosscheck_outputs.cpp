@@ -161,8 +161,8 @@ static int selftest_replay_init(struct test *test)
             || (get_testspecific_knob_value_uint(test, "nonfirst_slice", 0)
                 && sApp->main_thread_data()->device_range.starting_device > 0),
     };
-    auto first = get_testspecific_knob_value_string(test, "init_first", "pass");
-    if (replay_init_count++ == 0 && std::string_view(first) != "pass")
+    auto first = get_testspecific_knob_value_string(test, "init_first", "");
+    if (replay_init_count++ == 0 && !std::string_view(first).empty())
         replay_fixture_config.init = first;
     if (replay_fixture_config.worker == "retry_output") {
         replay_fixture_config.change_output = test_is_retry();
@@ -181,6 +181,9 @@ static int selftest_replay_init(struct test *test)
         submit_output(replay_output, &value, count, "replay init");
     install_failure_callback(output_failure_callback, nullptr, output_callback_cleanup);
     random64();
+    auto consume = get_testspecific_knob_value_uint(test, "consume", 0);
+    while (consume--)
+        random64();
     auto pause = get_testspecific_knob_value_uint(test, "init_pause_ms", 0);
     std::this_thread::sleep_for(std::chrono::milliseconds(pause));
     return replay_outcome(replay_fixture_config.init, "init");
