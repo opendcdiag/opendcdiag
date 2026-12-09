@@ -97,6 +97,29 @@ RtlGetVersion(
 using LogMessage = AbstractLogger::LogMessage;              // for convenience
 using LogMessagesFile = AbstractLogger::LogMessagesFile;    // for convenience
 using YamlFormatter::escape_for_single_line;                // for convenience
+using SandstoneLogging::printf_log;
+using SandstoneLogging::write_log;
+using SandstoneLogging::write_log_line;
+using SandstoneLogging::write_log_vec;
+
+void SandstoneLogging::write_log(int fd, const void *data, size_t size)
+{
+    IGNORE_RETVAL(write(fd, data, size));
+}
+
+void SandstoneLogging::printf_log(int fd, const char *fmt, ...)
+{
+    va_list va;
+    va_start(va, fmt);
+#ifndef _WIN32
+    vdprintf(fd, fmt, va);
+    va_end(va);
+#else
+    std::string msg = vstdprintf(fmt, va);
+    va_end(va);
+    write_log(fd, msg.data(), msg.size());
+#endif
+}
 
 static constexpr const char *levels[] = { "error", "warning", "info", "debug" };
 
@@ -609,11 +632,11 @@ void logging_print_log_file_name()
     switch (current_output_format()) {
     case SandstoneApplication::OutputFormat::key_value:
     case SandstoneApplication::OutputFormat::tap:
-        dprintf(AbstractLogger::real_stdout_fd, "# More information logged to '%s'\n", sApp->file_log_path.c_str());
+        printf_log(AbstractLogger::real_stdout_fd, "# More information logged to '%s'\n", sApp->file_log_path.c_str());
         break;
 
     case SandstoneApplication::OutputFormat::yaml:
-        dprintf(AbstractLogger::real_stdout_fd, "%slog_file: '%s'\n", AbstractLogger::indent_spaces().data(), sApp->file_log_path.c_str());
+        printf_log(AbstractLogger::real_stdout_fd, "%slog_file: '%s'\n", AbstractLogger::indent_spaces().data(), sApp->file_log_path.c_str());
         // timestamp in the iteration start
         break;
 
@@ -751,7 +774,7 @@ void logging_restricted(LogLevelVerbosity level, const char *fmt, ...)
     if (level < 0)
         fd = STDERR_FILENO;
 
-    writeln(fd, msg.c_str());
+    write_log_line(fd, msg.c_str());
 
     if (level < 0)
         log_message_to_syslog(msg.c_str());
@@ -775,7 +798,7 @@ void logging_printf(LogLevelVerbosity level, const char *fmt, ...)
         int fd = AbstractLogger::real_stdout_fd;
         if (level < 0)
             fd = STDERR_FILENO;
-        writevec(fd, AbstractLogger::indent_spaces(), msg);
+        write_log_vec(fd, AbstractLogger::indent_spaces(), msg);
     }
 
     int fd = AbstractLogger::file_log_fd;
@@ -785,9 +808,9 @@ void logging_printf(LogLevelVerbosity level, const char *fmt, ...)
     // include the timestamp in each line, unless we're using YAML format
     // (timestamps are elsewhere there)
     if (current_output_format() != SandstoneApplication::OutputFormat::yaml) {
-        writevec(fd, AbstractLogger::log_timestamp(), msg);
+        write_log_vec(fd, AbstractLogger::log_timestamp(), msg);
     } else {
-        writevec(fd, AbstractLogger::indent_spaces(), msg);
+        write_log_vec(fd, AbstractLogger::indent_spaces(), msg);
     }
 
     if (level < 0)
@@ -1580,7 +1603,7 @@ static void print_content_indented(int fd, std::string_view indent, std::string_
         if (!newline)
             newline = end;
 
-        writevec(fd, AbstractLogger::indent_spaces(), indent, std::string_view(line, newline - line), '\n');
+        write_log_vec(fd, AbstractLogger::indent_spaces(), indent, std::string_view(line, newline - line), '\n');
         line = newline + 1;
     }
 }
@@ -1591,7 +1614,7 @@ static void print_content_single_line(int fd, std::string_view before,
                                       std::string_view message,
                                       std::string_view after)
 {
-    writeln(fd, before, escape_for_single_line(message), after);
+    write_log_line(fd, before, escape_for_single_line(message), after);
 }
 
 std::string AbstractLogger::get_skip_message(int thread_num)
@@ -1666,7 +1689,7 @@ static void format_and_print_raw_yaml(int fd, LogLevelVerbosity message_level, s
     buffer.append(indent, ' ');
     buffer += message;
     buffer += '\n';
-    writevec(fd, buffer);
+    write_log_vec(fd, buffer);
 }
 
 void AbstractLogger::format_and_print_message(int fd, std::string_view message, bool from_thread_message)
@@ -1674,9 +1697,9 @@ void AbstractLogger::format_and_print_message(int fd, std::string_view message, 
     if (message.find('\n') != std::string_view::npos) {
         /* multi line */
         if (from_thread_message) // are you writing individual thread's message?
-            writeln(fd, "  - |");
+            write_log_line(fd, "  - |");
         else                     // are you writing init thread's message?
-            writeln(fd, "\n", indent_spaces(), " - |");
+            write_log_line(fd, "\n", indent_spaces(), " - |");
         print_content_indented(fd, "    ", message);
     } else {
         /* single line */
@@ -1712,7 +1735,7 @@ AbstractLogger::print_one_thread_messages_tdata(int fd, PerThreadData::Common *d
             break;
 
         case LogTypes::Preformatted:
-            IGNORE_RETVAL(writevec(fd, message));
+            write_log_vec(fd, message);
             break;
 
         case LogTypes::SkipMessages:
@@ -1723,7 +1746,7 @@ AbstractLogger::print_one_thread_messages_tdata(int fd, PerThreadData::Common *d
             break;
 
         case LogTypes::ThreadContext:
-            writevec(fd, "  - context: { ", message, " }\n");
+            write_log_vec(fd, "  - context: { ", message, " }\n");
             continue;      // not break
 
         case LogTypes::UsedKnobValue: {
@@ -1731,9 +1754,9 @@ AbstractLogger::print_one_thread_messages_tdata(int fd, PerThreadData::Common *d
             if (!warning_printed) {
                 static const char msg[] = "# One or more tests used test options. Logging only in YAML.\n";
                 warning_printed = true;
-                IGNORE_RETVAL(write(fd, msg, strlen(msg)));
+                write_log(fd, msg, strlen(msg));
                 if (fd != real_stdout_fd)
-                    IGNORE_RETVAL(write(real_stdout_fd, msg, strlen(msg)));
+                    write_log(real_stdout_fd, msg, strlen(msg));
             }
             continue;   // not break
         }
@@ -2121,7 +2144,7 @@ void YamlLogger::maybe_print_messages_header(int fd)
 {
     bool *hdr = (fd == file_log_fd ? &file_printed_messages_header : &stdout_printed_messages_header);
     if (!*hdr) {
-        writeln(fd, indent_spaces(), "  threads:");
+        write_log_line(fd, indent_spaces(), "  threads:");
         *hdr = true;
     }
 }
@@ -2132,9 +2155,9 @@ void YamlLogger::print_thread_header(int fd, PerThreadData::Common *data, int th
     if (thread < 0) {
         int slice = ~thread;
         if (slice == 0)
-            writeln(fd, indent_spaces(), "  - thread: main");
+            write_log_line(fd, indent_spaces(), "  - thread: main");
         else
-            writeln(fd, indent_spaces(), "  - thread: main ", std::to_string(slice));
+            write_log_line(fd, indent_spaces(), "  - thread: main ", std::to_string(slice));
         maybe_print_slice_resource_usage(fd, slice);
         return;
     }
@@ -2157,7 +2180,7 @@ void YamlLogger::print_thread_header(int fd, PerThreadData::Common *data, int th
     };
 #endif
     assert(device >= 0); // All worker threads should have a valid device index
-    dprintf(fd, "%s  - thread: %d\n", indent_spaces().data(), thread);
+    printf_log(fd, "%s  - thread: %d\n", indent_spaces().data(), thread);
 
     auto thr = static_cast<PerThreadData::Test *>(data);
     bool has_failed = thr->has_attributable_failure();
@@ -2167,27 +2190,27 @@ void YamlLogger::print_thread_header(int fd, PerThreadData::Common *data, int th
         // if we're testing CPUs, reporting the failing CPU as the 'id'
         failing_cpu_label = "id";
     } else {
-        dprintf(fd, "%s    id: %s\n", indent_spaces().data(),
+        printf_log(fd, "%s    id: %s\n", indent_spaces().data(),
                 thread_id_header_for_device(device, verbosity).c_str());
     }
     if (has_failed) {
         LogicalProcessor lp = LogicalProcessor(thr->failing_cpu_plus_1 - 1);
-        dprintf(fd, "%s    %s: %s\n", indent_spaces().data(), failing_cpu_label,
+        printf_log(fd, "%s    %s: %s\n", indent_spaces().data(), failing_cpu_label,
                 format_logical_processor(lp).c_str());
         if (int(thr->previous_cpu) >= 0)
-            dprintf(fd, "%s    previous-cpu: %s\n", indent_spaces().data(),
+            printf_log(fd, "%s    previous-cpu: %s\n", indent_spaces().data(),
                     format_logical_processor(thr->previous_cpu).c_str());
     }
 
     if (verbosity > 1) {
         auto opts = FormatDurationOptions::WithoutUnit;
         if (has_failed) {
-            writeln(fd, indent_spaces(), "    state: failed");
-            writeln(fd, indent_spaces(), "    time-to-fail: ", format_duration(thr->fail_time, opts));
-            writeln(fd, indent_spaces(), "    loop-count: ",
+            write_log_line(fd, indent_spaces(), "    state: failed");
+            write_log_line(fd, indent_spaces(), "    time-to-fail: ", format_duration(thr->fail_time, opts));
+            write_log_line(fd, indent_spaces(), "    loop-count: ",
                     std::to_string(thr->inner_loop_count_at_fail));
         } else if (verbosity > 2) {
-            writeln(fd, indent_spaces(), "    loop-count: ",
+            write_log_line(fd, indent_spaces(), "    loop-count: ",
                     std::to_string(thr->inner_loop_count));
         }
         print_thread_header_for_device(fd, thr);
@@ -2220,13 +2243,13 @@ void YamlLogger::maybe_print_slice_resource_usage(int fd, int slice)
         return;
 
     auto runtime = slices[slice].endtime - sApp->current_test_starttime;
-    writeln(fd, indent_spaces(), "    runtime: ", format_duration(runtime, FormatDurationOptions::WithoutUnit));
+    write_log_line(fd, indent_spaces(), "    runtime: ", format_duration(runtime, FormatDurationOptions::WithoutUnit));
 
     using namespace std::chrono;
     const struct rusage &usage = slices[slice].usage;
     auto utime = seconds(usage.ru_utime.tv_sec) + microseconds(usage.ru_utime.tv_usec);
     auto stime = seconds(usage.ru_stime.tv_sec) + microseconds(usage.ru_stime.tv_usec);
-    dprintf(fd, "%s    resource-usage: { utime: %s, stime: %s, cpuavg: %.1f, maxrss: %lld, majflt: %lld"
+    printf_log(fd, "%s    resource-usage: { utime: %s, stime: %s, cpuavg: %.1f, maxrss: %lld, majflt: %lld"
 #ifndef _WIN32
                 ", minflt: %lld, voluntary-cs: %lld, involutary-cs: %lld"
 #endif
@@ -2251,7 +2274,7 @@ int YamlLogger::print_test_knobs(int fd, const LogMessagesFile &msgs)
             continue;
 
         if (print_count++ == 0)
-            writeln(fd, indent_spaces(), "  test-options:");
+            write_log_line(fd, indent_spaces(), "  test-options:");
 
         std::string_view message = msg;
         size_t colon = message.find(':');
@@ -2260,7 +2283,7 @@ int YamlLogger::print_test_knobs(int fd, const LogMessagesFile &msgs)
         // check if we've already printed this key or not
         std::string_view key = message.substr(0, colon);
         if (auto [it, inserted] = seen_keys.insert(key); inserted)
-            writeln(fd, indent_spaces(), "    ", message);
+            write_log_line(fd, indent_spaces(), "    ", message);
     }
 
     return print_count;
@@ -2274,12 +2297,12 @@ void YamlLogger::format_and_print_message(int fd, std::string_view level, std::s
         if (message[message.size() - 1] == '\n')
             message.remove_suffix(1);
 
-        writeln(fd, indent_spaces(), "    - level: ", level);
-        writeln(fd, indent_spaces(), "      text: |1");
+        write_log_line(fd, indent_spaces(), "    - level: ", level);
+        write_log_line(fd, indent_spaces(), "      text: |1");
         print_content_indented(fd, "       ", message);
     } else {
         /* single line */
-        writevec(fd, indent_spaces(), "    - { level: ", level);
+        write_log_vec(fd, indent_spaces(), "    - { level: ", level);
         print_content_single_line(fd, ", text: '", message, "' }");
     }
 }
@@ -2288,10 +2311,10 @@ void YamlLogger::format_and_print_skip_reason(int fd, std::string_view message)
 {
     if (message.find('\n') != std::string_view::npos) {
         /* multi line */
-        writeln(fd, indent_spaces(), "  skip-reason: |1");
+        write_log_line(fd, indent_spaces(), "  skip-reason: |1");
         print_content_indented(fd, "   ", message);
     } else {
-        writevec(fd, indent_spaces());
+        write_log_vec(fd, indent_spaces());
         print_content_single_line(fd, "  skip-reason: '", message, "'");
     }
 }
@@ -2302,12 +2325,12 @@ YamlLogger::print_one_thread_messages(int fd, const LogMessagesFile &msgs, LogLe
     auto it = msgs.begin();
     const auto end = msgs.end();
     if (it != end && it->type == LogTypes::ThreadContext) {
-        writevec(fd, indent_spaces(), "    context: { ", std::string_view(*it), " }\n");
+        write_log_vec(fd, indent_spaces(), "    context: { ", std::string_view(*it), " }\n");
         ++it;
     }
 
     if (it != end)
-        writeln(fd, indent_spaces(), "    messages:");
+        write_log_line(fd, indent_spaces(), "    messages:");
     LogLevelVerbosity lowest_level = LogLevelVerbosity::Max;
     for ( ; it != end; ++it) {
         const LogMessage &msg = *it;
@@ -2331,7 +2354,7 @@ YamlLogger::print_one_thread_messages(int fd, const LogMessagesFile &msgs, LogLe
             break;
 
         case LogTypes::Preformatted:
-            IGNORE_RETVAL(write(fd, message.data(), message.size()));
+            write_log(fd, message.data(), message.size());
             break;
 
         case LogTypes::SkipMessages:
@@ -2364,7 +2387,7 @@ void YamlLogger::print_result_line()
         // logging_init won't have printed "- test:" to stdout, so do it now
         progress_bar_flush();
         print_tests_header(OnFirstFail);
-        writeln(real_stdout_fd, indent_spaces(), "- test: ", test->id);
+        write_log_line(real_stdout_fd, indent_spaces(), "- test: ", test->id);
     }
 
     bool crashed = false;
@@ -2527,7 +2550,7 @@ void YamlLogger::print()
     print_fixed();
     print_thread_messages();
     print_child_stderr_common([](int fd) {
-        writeln(fd, indent_spaces(), "  stderr messages: |");
+        write_log_line(fd, indent_spaces(), "  stderr messages: |");
     });
     logging_flush();
 }
@@ -2618,7 +2641,7 @@ void YamlLogger::print_tests_header(TestHeaderTime mode)
         return;
 
     if (state == NoHeader) {
-        writeln(file_log_fd, indent_spaces(), "tests:");
+        write_log_line(file_log_fd, indent_spaces(), "tests:");
         state = LogFileOnly;
     }
 
@@ -2627,7 +2650,7 @@ void YamlLogger::print_tests_header(TestHeaderTime mode)
         return;
 
     if (file_log_fd != real_stdout_fd)
-        writeln(real_stdout_fd, indent_spaces(), "tests:");
+        write_log_line(real_stdout_fd, indent_spaces(), "tests:");
     state = Both;
 }
 

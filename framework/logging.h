@@ -8,6 +8,7 @@
 
 #include "sandstone_chrono.h"
 #include "sandstone_config.h"
+#include "sandstone_iovec.h"
 #include "sandstone_p.h"
 
 #include "gitid.h"
@@ -20,6 +21,22 @@
 // Whether only the YAML logger is compiled in. This includes the NO_LOGGING
 // case, which is disabled via dead-code elimination in logging.cpp.
 #define SANDSTONE_LOGGING_YAML_ONLY (!SANDSTONE_DEVICE_CPU || SANDSTONE_NO_LOGGING)
+
+namespace SandstoneLogging {
+void write_log(int fd, const void *data, size_t size);
+void printf_log(int fd, const char *fmt, ...) ATTRIBUTE_PRINTF(2, 3);
+
+template <typename... Args> static inline void write_log_vec(int fd, const Args &...args)
+{
+    iovec vec[] = { IoVecMaker{}(args)... };
+    IGNORE_RETVAL(writev(fd, vec, std::size(vec)));
+}
+
+template <typename... Args> static inline void write_log_line(int fd, const Args &...args)
+{
+    write_log_vec(fd, args..., '\n');
+}
+}
 
 enum class Iso8601Format : unsigned {
     WithoutMs           = 0,

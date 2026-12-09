@@ -11,6 +11,10 @@
 #include <climits>
 #include <map>
 
+using SandstoneLogging::printf_log;
+using SandstoneLogging::write_log;
+using SandstoneLogging::write_log_line;
+
 static constexpr const char *native_device_type(const cpu_info_t *info)
 {
     switch (info->native_core_type) {
@@ -88,9 +92,9 @@ void KeyValuePairLogger::print_thread_header(int fd, int thread, int device, con
     if (device < 0) {
         device = ~device;
         if (device == 0)
-            writeln(file_log_fd, timestamp_prefix, "_messages_mainthread = \\");
+            write_log_line(file_log_fd, timestamp_prefix, "_messages_mainthread = \\");
         else
-            dprintf(file_log_fd, "%s_messages_mainthread_%d = \\\n",
+            printf_log(file_log_fd, "%s_messages_mainthread_%d = \\\n",
                     timestamp_prefix.c_str(), device);
         return;
     }
@@ -100,26 +104,26 @@ void KeyValuePairLogger::print_thread_header(int fd, int thread, int device, con
     PerThreadData::Test *thr = sApp->test_thread_data(thread);
     if (thr->has_attributable_failure()) {
         std::string time = format_duration(thr->fail_time);
-        dprintf(fd, "%s_thread_%d_fail_time = %s\n", prefix, thread, time.c_str());
-        dprintf(fd, "%s_thread_%d_loop_count = %u\n", prefix, thread,
-                thr->inner_loop_count_at_fail);
+        printf_log(fd, "%s_thread_%d_fail_time = %s\n", prefix, thread, time.c_str());
+        printf_log(fd, "%s_thread_%d_loop_count = %u\n", prefix, thread,
+                   thr->inner_loop_count_at_fail);
     } else {
-        dprintf(fd, "%s_thread_%d_loop_count = %u\n", prefix, thread,
+        printf_log(fd, "%s_thread_%d_loop_count = %u\n", prefix, thread,
                 thr->inner_loop_count);
     }
-    dprintf(fd, "%s_messages_thread_%d_cpu = %d\n", prefix, thread, info->cpu_number);
-    dprintf(fd, "%s_messages_thread_%d_family_model_stepping = %02x-%02x-%02x\n", prefix, thread,
+    printf_log(fd, "%s_messages_thread_%d_cpu = %d\n", prefix, thread, info->cpu_number);
+    printf_log(fd, "%s_messages_thread_%d_family_model_stepping = %02x-%02x-%02x\n", prefix, thread,
             sApp->hwinfo.family, sApp->hwinfo.model, sApp->hwinfo.stepping);
-    dprintf(fd, "%s_messages_thread_%d_topology = phys %d, core %d, thr %d\n",
+    printf_log(fd, "%s_messages_thread_%d_topology = phys %d, core %d, thr %d\n",
             prefix, thread, info->package_id, info->core_id, info->thread_id);
-    dprintf(fd, "%s_messages_thread_%d_microcode =", prefix, thread );
+    printf_log(fd, "%s_messages_thread_%d_microcode =", prefix, thread);
     if (info->microcode)
-        dprintf(fd, " 0x%" PRIx64, info->microcode);
-    dprintf(fd, "\n%s_messages_thread_%d_ppin =",
+        printf_log(fd, " 0x%" PRIx64, info->microcode);
+    printf_log(fd, "\n%s_messages_thread_%d_ppin =",
             prefix, thread);
     if (pkg && pkg->ppin)
-        dprintf(fd, " 0x%" PRIx64, pkg->ppin);
-    dprintf(fd, "\n%s_messages_thread_%d = \\\n", prefix, thread);
+        printf_log(fd, " 0x%" PRIx64, pkg->ppin);
+    printf_log(fd, "\n%s_messages_thread_%d = \\\n", prefix, thread);
 }
 
 void KeyValuePairLogger::print_thread_messages()
@@ -156,7 +160,7 @@ void KeyValuePairLogger::print_child_stderr()
         std::string_view prefix = test->id;
         if (fd == file_log_fd)
             prefix = timestamp_prefix.c_str();
-        writeln(fd, prefix, "_strerr = \\");
+        write_log_line(fd, prefix, "_strerr = \\");
     });
 }
 
@@ -229,9 +233,9 @@ void TapFormatLogger::print(int tc)
         print_child_stderr();
 
     if (file_terminator)
-        writeln(file_log_fd, file_terminator);
+        write_log_line(file_log_fd, file_terminator);
     if (stdout_terminator)
-        writeln(real_stdout_fd, stdout_terminator);
+        write_log_line(real_stdout_fd, stdout_terminator);
 
     logging_flush();
 }
@@ -269,13 +273,13 @@ void TapFormatLogger::maybe_print_yaml_marker(int fd)
 
     std::string_view nothing;
     terminator = yamlseparator;
-    writeln(fd, yamlseparator,
+    write_log_line(fd, yamlseparator,
             "\n  info: {version: ", program_version,
             ", timestamp: ", iso8601_time_now(Iso8601Format::WithoutMs),
             device_has_feature(cpu_feature_hypervisor) ? ", virtualized: true" : nothing,
             "}");
     if (std::string fail_info = fail_info_details(); !fail_info.empty())
-        IGNORE_RETVAL(write(fd, fail_info.c_str(), fail_info.size()));
+        write_log(fd, fail_info.c_str(), fail_info.size());
 }
 
 void TapFormatLogger::print_thread_header(int fd, int thread, int device, LogLevelVerbosity verbosity)
@@ -284,9 +288,9 @@ void TapFormatLogger::print_thread_header(int fd, int thread, int device, LogLev
     if (thread < 0) {
         int slice = ~thread;
         if (slice == 0)
-            writeln(fd, "  Main thread:");
+            write_log_line(fd, "  Main thread:");
         else
-            dprintf(fd, "  Main thread %d:\n", slice);
+            printf_log(fd, "  Main thread %d:\n", slice);
         return;
     }
 
@@ -313,17 +317,17 @@ void TapFormatLogger::print_thread_header(int fd, int thread, int device, LogLev
     (void) pkg;
 #endif
 
-    writeln(fd, line);
+    write_log_line(fd, line);
 
     if (verbosity > 1) {
         PerThreadData::Test *thr = sApp->test_thread_data(thread);
         if (thr->has_attributable_failure()) {
             std::string time = format_duration(thr->fail_time);
-            writeln(fd, "  - failed: { time: ", time,
+            write_log_line(fd, "  - failed: { time: ", time,
                     ", loop-count: ", std::to_string(thr->inner_loop_count_at_fail),
                     " }");
         } else if (verbosity > 2) {
-            writeln(fd, "  - loop-count: ", std::to_string(thr->inner_loop_count));
+            write_log_line(fd, "  - loop-count: ", std::to_string(thr->inner_loop_count));
         }
     }
 }
@@ -369,7 +373,7 @@ void TapFormatLogger::print_child_stderr()
 {
     print_child_stderr_common([this](int fd) {
         maybe_print_yaml_marker(fd);
-        writeln(fd, "  stderr messages: |");
+        write_log_line(fd, "  stderr messages: |");
     });
 }
 
@@ -477,7 +481,7 @@ std::string AbstractLogger::thread_id_header_for_cpu(LogicalProcessor lp, int de
 void AbstractLogger::print_thread_header_for_device(int fd, PerThreadData::Test *thr)
 {
     if (std::isfinite(thr->effective_freq_mhz)) {
-        dprintf(fd, "%s    freq_mhz: %.1f\n", indent_spaces().data(), thr->effective_freq_mhz);
+        printf_log(fd, "%s    freq_mhz: %.1f\n", indent_spaces().data(), thr->effective_freq_mhz);
     }
 }
 
