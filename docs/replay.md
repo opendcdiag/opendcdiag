@@ -65,7 +65,58 @@ eight-byte little-endian payload-byte length, and the payload bytes. Hashing
 uses the captured native scalar representation; references are not guaranteed
 to transfer across different representations or endianness.
 
-This implementation verifies manually supplied references. It does not generate
-control files or load full artifact data. Fork, exec, and no-fork execution are
-supported within their existing platform limits. Windows loaded-SSL mode remains
+## Generating a control file
+
+Use a new named destination, for example:
+
+```sh
+opendcdiag -e my_test -s LCG:1 --generate-test-list-file references.list
+opendcdiag --test-list-file references.list --quick
+```
+
+Generation traverses the selected tests once, in selection order (or the initial
+shuffled order with `--test-list-randomize`). Each selected test gets one case.
+Each test thread's framework loop limit is one; batched `TEST_LOOP` bodies keep
+their usual batch granularity. All configured test threads participate in one
+unsliced case. Generation does not fracture, retry, cycle the list, or schedule a
+workload duration. Explicit duration, repetition (including `--max-test-loop-count`),
+retry, slicing, and frequency variation controls conflict with this mode; disabled
+retries, disabled slicing, `--quick`, and a watchdog timeout are allowed.
+
+An eligible case must initialize successfully, capture inputs and a complete,
+matching Cross-Check output map for every configured test thread, pass every
+test thread's ordinary verification, and clean up successfully. Output maps may
+include init captures. Named zero-length registrations qualify. Ordinary skips
+(including mixed passed/skipped test threads) and missing capture kinds omit a row
+without failing the command. Failures and errors, including incomplete output
+maps and OS errors even with `--ignore-os-errors`, veto the entire file. A
+clean run with no eligible cases can produce an empty file. SSL hashing must
+work in every executing process.
+
+Rows contain the owned pre-init seed, initialized input digest, and output digest
+from an eligible case, in that order. They contain no duration or diagnostic
+text. Seed progression does not depend on callback RNG consumption or process
+mode. An exec child must receive the same seed token that the parent will record.
+
+The operator decides whether to use the generated file as a Replay baseline.
+Generation records captures from runs that passed local checks; it does not
+independently establish that the captured values are correct or that the
+generating hardware is fault-free. Replay checks seed-derived captures against
+the baseline without reproducing exact timing, inner work counts, topology, or
+fracture grouping.
+
+The destination must not exist, even as a symlink, and cannot be stdout or a
+diagnostic log path. Generation cannot be combined with loading or repeated
+destination options. The parent writes a private same-directory staging file,
+checks writes and close, then publishes only after clean command finalization
+using a no-replace operation. A concurrent destination creator wins without
+having its file replaced. Linux requires filesystem/kernel support for
+`renameat2(RENAME_NOREPLACE)`; Windows uses a native no-replace move. Unsupported
+safe publication fails rather than falling back to replacing rename. Handled
+cancellation before the final move and errors remove staging. Abrupt termination
+can orphan it.
+This is not a durability or crash-persistence guarantee.
+
+Full artifact data loading is not supported. Fork, exec, and no-fork execution
+remain subject to existing platform limits. Windows loaded-SSL mode remains
 unsupported.

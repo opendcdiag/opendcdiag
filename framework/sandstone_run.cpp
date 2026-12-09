@@ -13,6 +13,7 @@
 #include "sandstone.h"
 #include "crosscheck.h"
 #include "sandstone_p.h"
+#include "generation_p.hpp"
 #include "sandstone_system.h"
 #include "sandstone_thread.h"
 #include "sandstone_tests.h"
@@ -608,6 +609,7 @@ static void cleanup_internal(const struct test *test)
 
 int cleanup_global(int exit_code, PerThreadFailures per_thread_failures)
 {
+    generation_abort();
 #if SANDSTONE_FREQUENCY_MANAGER
     if (sApp->vary_frequency_mode)
         sApp->frequency_manager->restore_core_frequency_initial_state();
@@ -725,9 +727,10 @@ static uintptr_t thread_runner(int thread_number)
 
     auto cleanup = [&] {
         SandstoneCrossCheck::finish_thread();
+        bool run_error = ret < EXIT_SUCCESS && ret != EXIT_SKIP && sApp->generating;
         // let SIGQUIT handler know we're done
         ThreadState new_state = thread_failed;
-        if (!this_thread->has_failed()) {
+        if (!this_thread->has_failed() && !run_error) {
             if (this_thread->has_skipped() || ret < EXIT_SUCCESS)
                 new_state = thread_skipped;
             else if (ret == EXIT_SUCCESS)
@@ -737,7 +740,12 @@ static uintptr_t thread_runner(int thread_number)
         int thrleft = sApp->main_thread_data()->active_threads.fetch_sub(1, std::memory_order_relaxed);
         assert(thrleft >= 0); (void) thrleft;
 
-        if (new_state == thread_failed) {
+        if (run_error) {
+            log_message_preformatted(thread_number, LOG_LEVEL_QUIET,
+                    stdprintf(SANDSTONE_LOG_ERROR "Unexpected OS error in run: test_run returned %d", ret));
+        }
+        // A bare OS error vetoes generation without implicating the test thread's device.
+        if (new_state == thread_failed && (!run_error || this_thread->has_failed())) {
             if (sApp->shmem->cfg.ud_on_failure)
                 ud2();
             logging_mark_thread_failed(thread_number);
@@ -1080,8 +1088,8 @@ static void wait_for_children(ChildrenList &children, const struct test *test)
     auto wait_for_all_children = [&](Duration remaining) {
         MonotonicTimePoint deadline = steady_clock::now() + remaining;
         for ( ; children_left && remaining > 0s; remaining = deadline - steady_clock::now()) {
-            int ret = single_wait(ceil<milliseconds>(remaining));
-            if (ret == 0)
+            const int signal = single_wait(ceil<milliseconds>(remaining));
+            if (signal == 0)
                 continue;
 
             MonotonicTimePoint now = MonotonicTimePoint::clock::now();
@@ -1093,14 +1101,14 @@ static void wait_for_children(ChildrenList &children, const struct test *test)
 
             // Problem waiting: we must have caught a signal
             // (child has likely not been able to write results)
-            int exit_code = 128 | ret;
+            int exit_code = 128 | signal;
 
             logging_print_results(children.results, test);
             exit_code = cleanup_global(exit_code, {});
 
             // now exit with the same signal
             disable_interrupt_catch();
-            raise(exit_code & 0x7f);
+            raise(signal);
             _exit(exit_code);           // just in case
         }
     };
@@ -1194,12 +1202,15 @@ static TestResult run_one_test_inner(struct test *test, bool init_in_aux_thread 
             if (ret > 0) {
                 state = TestResult::Failed;
             } else if (ret < 0) {
-                state = TestResult::Skipped;
+                state = sApp->generating && ret != EXIT_SKIP ? TestResult::Failed
+                                                            : TestResult::Skipped;
             } else {
                 // check if the thread has failed with log_error() or skipped
                 // with log_skip()
                 PerThreadData::Main *thr = sApp->main_thread_data();
-                if (thr->has_skipped())
+                if (sApp->generating && thr->has_failed())
+                    state = TestResult::Failed;
+                else if (thr->has_skipped())
                     state = TestResult::Skipped;
                 else if (thr->has_failed())
                     state = TestResult::Failed;
@@ -1210,6 +1221,8 @@ static TestResult run_one_test_inner(struct test *test, bool init_in_aux_thread 
             logging_mark_thread_failed(-1);
             if (ret > 0)
                 log_error("Init function failed with code %i", ret);
+            else if (ret < 0)
+                log_error("Unexpected OS error in init: %s", strerror(-ret));
             return TestResult::Failed;
         } else if (state == TestResult::Skipped) {
             if (ret != 0 && ret != EXIT_SKIP)
@@ -1217,15 +1230,34 @@ static TestResult run_one_test_inner(struct test *test, bool init_in_aux_thread 
             return TestResult::Skipped;
         }
 
+        if (sApp->generating && !sApp->crosscheck_state.inputs.empty()) {
+            if (!SandstoneCrossCheck::hash_captured_map(sApp->crosscheck_state.inputs,
+                                                        sApp->generation_result->input.data())) {
+                log_message_preformatted(-1, LOG_LEVEL_QUIET,
+                                         SANDSTONE_LOG_ERROR "Generation SHA-256 digest error");
+                state = TestResult::Failed;
+            }
+        }
+
         using SandstoneCrossCheck::VerificationResult;
         auto verification = VerificationResult::Complete;
-        bool rejected_input = !SandstoneCrossCheck::verify_replay_inputs();
+        bool rejected_input = state == TestResult::Failed || !SandstoneCrossCheck::verify_replay_inputs();
         if (!rejected_input) {
             sApp->at_run_threads_start(test);
             sApp->test_phase = TestPhase::Run;
             run_threads(test);
             sApp->test_phase = TestPhase::Framework;
             verification = SandstoneCrossCheck::verify_outputs();
+        }
+
+        if (sApp->generating) {
+            if (verification == VerificationResult::Failed)
+                state = TestResult::Failed;
+            for (int i = 0; i < sApp->thread_count; ++i) {
+                if (sApp->test_thread_data(i)->has_failed()
+                        || sApp->test_thread_data(i)->thread_state.load(std::memory_order_relaxed) == thread_failed)
+                    state = TestResult::Failed;
+            }
         }
 
         if (test->test_cleanup) {
@@ -1236,9 +1268,13 @@ static TestResult run_one_test_inner(struct test *test, bool init_in_aux_thread 
             PerThreadData::Main *thr = sApp->main_thread_data();
             if (ret > EXIT_SUCCESS || thr->has_failed()) {
                 state = TestResult::Failed;
+            } else if (sApp->generating && ret < 0 && ret != EXIT_SKIP) {
+                log_error("Unexpected OS error in cleanup: %s", strerror(-ret));
+                state = TestResult::Failed;
             } else if (ret == EXIT_SKIP || thr->has_skipped()) {
                 log_skip(RuntimeSkipCategory, "SKIP requested in cleanup");
-                state = TestResult::Skipped;
+                if (!sApp->generating || state == TestResult::Passed)
+                    state = TestResult::Skipped;
             } else if (ret < EXIT_SUCCESS) {
                 log_skip(RuntimeSkipCategory, "Unexpected OS error in cleanup: %s", strerror(-ret));
                 state = TestResult::Skipped;
@@ -1260,12 +1296,23 @@ static TestResult run_one_test_inner(struct test *test, bool init_in_aux_thread 
     }();
 
     logging_cleanup_failure_callback();
+    if (sApp->generating) {
+        auto &candidate = *sApp->generation_result;
+        candidate.all_workers_passed = true;
+        for (int i = 0; i < sApp->thread_count; ++i)
+            candidate.all_workers_passed &= sApp->test_thread_data(i)->thread_state.load(std::memory_order_relaxed)
+                    == thread_succeeded;
+        candidate.outcome = state;
+        candidate.complete = true;
+    }
     return state;
 }
 
 
 TestResult child_run(/*nonconst*/ struct test *test, int child_number)
 {
+    if (sApp->generating && !sApp->is_main_process())
+        generation_abort();  // detach the inherited staging descriptor, never unlink it
     if (sApp->current_fork_mode() != SandstoneApplication::ForkMode::no_fork) {
         protect_shmem();
         sApp->select_main_thread(child_number);
@@ -1276,6 +1323,8 @@ TestResult child_run(/*nonconst*/ struct test *test, int child_number)
         debug_init_child();
     }
 
+    if (sApp->generating)
+        random_restore_seed();
     return run_one_test_inner(test, true);
 }
 
@@ -1596,8 +1645,17 @@ static void run_one_test_children(ChildrenList &children, const struct test *tes
         }
     } else {
         std::string shmemfdstr = stdprintf("%d", sApp->shmemfd);
-        std::string random_seed = sApp->active_replay ? sApp->active_replay->seed : random_format_seed();
-        std::vector<const char *> common_args = { shmemfdstr.c_str(), test->id, random_seed.c_str() };
+        std::string random_seed;
+        const char *seed;
+        if (sApp->generating) {
+            seed = sApp->generation_result->seed.data();
+        } else if (sApp->active_replay) {
+            seed = sApp->active_replay->seed.c_str();
+        } else {
+            random_seed = random_format_seed();
+            seed = random_seed.c_str();
+        }
+        std::vector<const char *> common_args = { shmemfdstr.c_str(), test->id, seed };
         save_test_knob_args(common_args, test->id);
         common_args.push_back(nullptr);
         for (int i = 0; i < child_count; ++i)
@@ -1622,6 +1680,20 @@ static void run_one_test_init_in_parent(ChildrenList &children, const struct tes
     sApp->test_phase = SandstoneApplication::TestPhase::Framework;
 
     PerThreadData::Main *main = sApp->main_thread_data();
+    if (sApp->generating) {
+        if (ret > 0 || (ret < 0 && ret != EXIT_SKIP) || main->has_failed())
+            res = TestResult::Failed;
+        else if (ret == EXIT_SKIP || main->has_skipped())
+            res = TestResult::Skipped;
+        else {
+            log_error("Generation init-in-parent rejection unexpectedly succeeded");
+            res = TestResult::Failed;
+        }
+        sApp->generation_result->outcome = res;
+        sApp->generation_result->complete = true;
+        children.results.emplace_back(ChildExitStatus{ res });
+        return;
+    }
     if (ret < 0) [[likely]] {
         assert(main->has_skipped() &&
                "Internal error: init-in-parent returned a skip but did not call log_skip()");
@@ -1693,24 +1765,26 @@ static TestResult run_one_test_once(const struct test *test)
 
     // print results and find out if the test failed
     MonotonicTimePoint now = MonotonicTimePoint::clock::now();
-    bool replay_activation_rejected = false;
+    bool activation_rejected = false;
     const ChildExitStatus *replay_output_digest_error = nullptr;
     using Flag = PerThreadData::Common::Flag;
     for (size_t child = 0; child < children.results.size(); ++child) {
         ChildExitStatus &result = children.results[child];
-        if (sApp->shmem->cfg.has_replay) {
+        if (sApp->shmem->cfg.has_replay || sApp->generating) {
             uint32_t flags = sApp->main_thread_data(int(child))->thread_flags;
             if (flags & Flag::ReplayActivationRejected) {
-                replay_activation_rejected = true;
+                activation_rejected = true;
                 if (sApp->current_fork_mode() == SandstoneApplication::ForkMode::exec_each_test
                         && result.result == TestResult::OperatingSystemError
                         && (result.extra == EX_DATAERR || result.extra == EX_UNAVAILABLE)) {
-                    logging_printf(LOG_LEVEL_QUIET, "# %s\n", result.extra == EX_DATAERR
-                                   ? "Replay child seed/reference activation error"
-                                    : "Replay child hashing error: OpenSSL runtime initialization failed");
+                    logging_printf(LOG_LEVEL_QUIET, "# %s child %s\n",
+                                   sApp->generating ? "Generation" : "Replay",
+                                   result.extra == EX_DATAERR ? "seed/reference activation error"
+                                    : "hashing error: OpenSSL runtime initialization failed");
                 }
             }
-            if (result.result == TestResult::Failed && (flags & Flag::ReplayOutputDigestError)) {
+            if (sApp->shmem->cfg.has_replay && result.result == TestResult::Failed
+                    && (flags & Flag::ReplayOutputDigestError)) {
                 result.result = TestResult::OperatingSystemError;
                 result.extra = EX_DATAERR;
                 if (!replay_output_digest_error)
@@ -1721,9 +1795,18 @@ static TestResult run_one_test_once(const struct test *test)
             result.endtime = now;
     }
     TestResult testResult = logging_print_results(children.results, test, replay_output_digest_error);
-    if (replay_activation_rejected || replay_output_digest_error) {
+    if (activation_rejected || replay_output_digest_error) {
         cleanup_internal(test);
         exit(cleanup_global(EX_DATAERR, {}));
+    }
+    if (sApp->generating) {
+        auto &candidate = *sApp->generation_result;
+        // A skip before starting the test has no result from a child process.
+        if (skip) {
+            candidate.outcome = TestResult::Skipped;
+            candidate.complete = true;
+        }
+        return testResult;
     }
     switch (testResult) {
     case TestResult::Passed:
@@ -1825,6 +1908,40 @@ static ShortDuration test_duration(const test_cfg_info &test_cfg)
         target_duration = min_duration;
 
     return target_duration;
+}
+
+TestResult run_generation_case(const struct test *test, const std::string &seed, uint64_t case_id, bool ssl_ready)
+{
+    auto &candidate = *sApp->generation_result;
+    candidate = GenerationResult{ .case_id = case_id };
+    if (seed.size() >= candidate.seed.size()) {
+        logging_printf(LOG_LEVEL_QUIET, "Generation seed activation error: canonical seed exceeds transport capacity\n");
+        return TestResult::OperatingSystemError;
+    }
+    if (random_load_seed_checked(seed) != RandomSeedResult::Success || !ssl_ready) {
+        logging_printf(LOG_LEVEL_QUIET, "Generation seed/hash activation error (%s)\n",
+                       SANDSTONE_SSL_BUILD ? "OpenSSL runtime" : "SSL disabled at build time");
+        return TestResult::OperatingSystemError;
+    }
+    std::copy_n(seed.c_str(), seed.size() + 1, candidate.seed.begin());
+    random_restore_seed();
+    sApp->shmem->current_iteration_count = 0;
+    sApp->current_test_duration = 0ms;
+    sApp->shmem->current_max_loop_count = 1;
+    init_internal(test);
+    sApp->current_test_starttime = MonotonicTimePoint::clock::now();
+    sApp->shmem->current_test_endtime = MonotonicTimePoint::max();
+    auto outcome = run_one_test_once(test);
+    cleanup_internal(test);
+    auto result = generation_collect_result(candidate, case_id, outcome);
+    if (result == TestResult::OperatingSystemError && outcome <= TestResult::Passed
+            && (!candidate.complete || candidate.case_id != case_id)) {
+        logging_printf(LOG_LEVEL_QUIET, "Generation result transport error\n");
+    }
+    if (result == TestResult::Skipped) {
+        logging_printf(LOG_LEVEL_QUIET, "Generation omitted %s: skip or missing input/golden registrations\n", test->id);
+    }
+    return result;
 }
 
 TestResult run_one_test(const test_cfg_info &test_cfg, PerThreadFailures &per_thread_failures)

@@ -199,7 +199,7 @@ RandomSeedResult random_load_seed_checked(std::string_view seed)
 void random_advance_seed() noexcept
 {
     if (!(sApp->shmem->cfg.random_control_flags & uint32_t(TestConfig::RandomControl::fixed_seed)))
-        rand();
+        sApp->random_engine->generateInt(thread_local_rng());
 }
 
 void random_restore_seed() noexcept

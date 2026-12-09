@@ -44,6 +44,7 @@ struct ProgramOptions {
     std::vector<std::string> enabled_tests;
     std::vector<std::string> disabled_tests;
     const char *test_list_file_path = nullptr;
+    const char *generate_test_list_file_path = nullptr;
 
     struct test_set_cfg test_set_config = {
         .ignore_unknown_tests = false,

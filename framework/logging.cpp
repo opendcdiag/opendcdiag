@@ -102,9 +102,59 @@ using SandstoneLogging::write_log;
 using SandstoneLogging::write_log_line;
 using SandstoneLogging::write_log_vec;
 
+namespace {
+std::atomic<int> generation_log_errno{0};
+
+void record_generation_log_error(int error)
+{
+    int expected = 0;
+    generation_log_errno.compare_exchange_strong(expected, error, std::memory_order_relaxed);
+}
+
+bool check_diagnostic_writes()
+{
+    return sApp->generating && sApp->is_main_process();
+}
+
+template <typename Write> ssize_t write_generation_log(Write write, size_t size)
+{
+    ssize_t n;
+    do {
+        n = write();
+    } while (n < 0 && errno == EINTR);
+
+    // Do not append the rest of a short write: another writer may have
+    // already written a complete message to the same descriptor.
+    if (n >= 0 && size_t(n) != size) {
+        errno = EIO;
+        return -1;
+    }
+    return n;
+}
+}
+
 void SandstoneLogging::write_log(int fd, const void *data, size_t size)
 {
-    IGNORE_RETVAL(write(fd, data, size));
+    if (!check_diagnostic_writes()) {
+        IGNORE_RETVAL(write(fd, data, size));
+        return;
+    }
+    if (write_generation_log([&] { return write(fd, data, size); }, size) < 0)
+        record_generation_log_error(errno);
+}
+
+void SandstoneLogging::write_generation_log_vec(int fd, std::span<const iovec> vec)
+{
+    auto write_vector = [&] { return writev(fd, vec.data(), vec.size()); };
+    if (!sApp->is_main_process()) {
+        write_vector();
+        return;
+    }
+    size_t size = 0;
+    for (const auto &v : vec)
+        size += v.iov_len;
+    if (write_generation_log(write_vector, size) < 0)
+        record_generation_log_error(errno);
 }
 
 void SandstoneLogging::printf_log(int fd, const char *fmt, ...)
@@ -112,13 +162,15 @@ void SandstoneLogging::printf_log(int fd, const char *fmt, ...)
     va_list va;
     va_start(va, fmt);
 #ifndef _WIN32
-    vdprintf(fd, fmt, va);
-    va_end(va);
-#else
+    if (!check_diagnostic_writes()) {
+        vdprintf(fd, fmt, va);
+        va_end(va);
+        return;
+    }
+#endif
     std::string msg = vstdprintf(fmt, va);
     va_end(va);
     write_log(fd, msg.data(), msg.size());
-#endif
 }
 
 static constexpr const char *levels[] = { "error", "warning", "info", "debug" };
@@ -350,11 +402,23 @@ log_message_for_thread(PerThreadData::Common *thread, LogTypes logType,
 
     LogMessage msg = { .msglen = uint32_t(size_bytes), .type = logType, .verbosity = level, };
     assert(msg.msglen == size_bytes && "too many bytes logged in a single message!");
-    thread->messages_logged.fetch_add(1, std::memory_order_relaxed);
+    int previous = thread->messages_logged.fetch_add(1, std::memory_order_relaxed);
 
     vec[0].iov_base = &msg;
     vec[0].iov_len = sizeof(msg);
-    return writev(thread->log_fd, vec, std::size(vec));
+    auto write_record = [&] { return writev(thread->log_fd, vec, std::size(vec)); };
+    if (!sApp->generating)
+        return write_record();
+    if (previous < 0)
+        return -1;
+
+    ssize_t n = write_generation_log(write_record, sizeof(msg) + size_bytes);
+    if (n < 0) {
+        // The child's shared-memory header is read-only. Report a broken
+        // binary stream to the parent via the sign bit of its shared count.
+        thread->messages_logged.fetch_or(std::numeric_limits<int>::min(), std::memory_order_relaxed);
+    }
+    return n;
 }
 
 int logging_stdout_fd(void)
@@ -406,15 +470,26 @@ void AbstractLogger::LogMessagesFile::unmap()
 
 AbstractLogger::LogMessagesFile AbstractLogger::maybe_mmap_log(const PerThreadData::Common *data)
 {
-    if (data->messages_logged.load(std::memory_order_relaxed) == 0)
+    int count = data->messages_logged.load(std::memory_order_relaxed);
+    if (count < 0 && sApp->generating) {
+        // A concurrent write may follow a partial record. Don't parse it,
+        // and discard it before the next test can append to the file.
+        record_generation_log_error(EIO);
+        truncate_log_internal(data->log_fd);
         return {};
-    return LogMessagesFile(data->log_fd);
+    }
+    return count ? LogMessagesFile(data->log_fd) : LogMessagesFile{};
 }
 
 void AbstractLogger::truncate_log(PerThreadData::Common *data)
 {
     truncate_log_internal(data->log_fd);
-    data->messages_logged.store(0, std::memory_order_relaxed);
+    if (sApp->generating) {
+        if (data->messages_logged.exchange(0, std::memory_order_relaxed) < 0)
+            record_generation_log_error(EIO);
+    } else {
+        data->messages_logged.store(0, std::memory_order_relaxed);
+    }
 }
 
 void AbstractLogger::munmap_and_truncate_log(PerThreadData::Common *data, LogMessagesFile &r)
@@ -527,20 +602,27 @@ void logging_init_global(void)
         if (sApp->file_log_path.empty())
             sApp->file_log_path = '.';
 
-        AbstractLogger::file_log_fd = open(sApp->file_log_path.c_str(), O_RDWR | O_CLOEXEC | O_CREAT | O_TRUNC, 0666);
+        AbstractLogger::file_log_fd = generation_open_log(sApp->file_log_path,
+                                                        O_RDWR | O_CLOEXEC | O_CREAT | O_TRUNC, 0666);
         bool isdir = false;
         if (AbstractLogger::file_log_fd == -1) {
 #ifdef _WIN32
-            // open(".") for writing on Windows results in other errors instead of EISDIR
-            DWORD attr = GetFileAttributesA(sApp->file_log_path.c_str());
-            isdir = attr & FILE_ATTRIBUTE_DIRECTORY;
+            if (sApp->generating) {
+                isdir = errno == EISDIR;
+            } else {
+                // open(".") for writing on Windows results in other errors instead of EISDIR
+                DWORD attr = GetFileAttributesA(sApp->file_log_path.c_str());
+                isdir = attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY);
+            }
 #else
             // on Unix, we can rely on EISDIR
             isdir = errno == EISDIR;
 #endif
         }
         if (isdir) {
-            AbstractLogger::file_log_fd = open(time_based_log_path(), O_RDWR | O_CLOEXEC | O_CREAT | O_TRUNC | O_EXCL, 0666);
+            time_based_log_path();
+            AbstractLogger::file_log_fd = generation_open_log(sApp->file_log_path,
+                                                            O_RDWR | O_CLOEXEC | O_CREAT | O_TRUNC | O_EXCL, 0666);
             delete_log_on_success = true;
         }
         if (AbstractLogger::file_log_fd == -1) {
@@ -552,7 +634,7 @@ void logging_init_global(void)
 
     if (AbstractLogger::file_log_fd == -1) {
         AbstractLogger::file_log_fd = AbstractLogger::real_stdout_fd;
-    } else {
+    } else if (!sApp->generating || current_output_format() != SandstoneApplication::OutputFormat::no_output) {
 #ifdef _WIN32
         // no tty on win32, open app's console instead
         tty = open("CON:", _O_WRONLY);
@@ -607,22 +689,55 @@ int logging_close_global(int exitcode)
         if (exitline)
             logging_printf(LOG_LEVEL_QUIET, "exit: %s\n", exitline);
     }
-    if (exitcode == EXIT_SUCCESS && delete_log_on_success) {
+    if (!sApp->generating && exitcode == EXIT_SUCCESS && delete_log_on_success) {
         close(AbstractLogger::file_log_fd);
         remove(sApp->file_log_path.c_str());
     }
 
-#ifndef NDEBUG
-    // close all log files (in release mode, the OS closes for us)
-    for (int i = 0; i < sApp->shmem->main_thread_count; ++i)
-        close(sApp->main_thread_data(i)->log_fd);
-    for (int i = 0; i < thread_count(); i++)
-        close(sApp->test_thread_data(i)->log_fd);
-#endif
+    if (SandstoneConfig::Debug || sApp->generating) {
+        // Generation checks final close even in release builds.
+        auto logcloser = [](PerThreadData::Common *data) {
+            if (sApp->generating && data->messages_logged.load(std::memory_order_relaxed) < 0)
+                record_generation_log_error(EIO);
+            if (close(data->log_fd) < 0 && sApp->generating)
+                record_generation_log_error(errno);
+        };
+        for (int i = 0; i < sApp->shmem->main_thread_count; ++i)
+            logcloser(sApp->main_thread_data(i));
+        for (int i = 0; i < thread_count(); i++)
+            logcloser(sApp->test_thread_data(i));
+    }
+
+    if (sApp->generating) {
+        if (fflush(stdout) != 0)
+            record_generation_log_error(errno);
+        if (fflush(stderr) != 0)
+            record_generation_log_error(errno);
+        auto close_log = [](int fd) {
+            if (fd >= 0 && fd != STDOUT_FILENO && close(fd) < 0)
+                record_generation_log_error(errno);
+        };
+        int file = std::exchange(AbstractLogger::file_log_fd, -1);
+        int console = std::exchange(AbstractLogger::real_stdout_fd, -1);
+        close_log(std::exchange(stderr_fd, -1));
+        close_log(file);
+        if (console != file)
+            close_log(console);
+        if (int error = generation_log_errno.load(std::memory_order_relaxed)) {
+            logging_generation_io_error("diagnostic I/O", error);
+            exitcode = EX_IOERR;
+        }
+    }
 
     /* leak all file descriptors without closing, the application
      * is about to exit anyway */
     return exitcode;
+}
+
+void logging_generation_io_error(const char *operation, int error)
+{
+    // The managed diagnostic sinks may be closed or the source of the error.
+    fprintf(stderr, "Generation %s error: %s\n", operation, strerror(error));
 }
 
 void logging_print_log_file_name()
@@ -792,6 +907,14 @@ void logging_printf(LogLevelVerbosity level, const char *fmt, ...)
 
     if (msg.empty())
         return;     // can happen if fmt was "%s" and the string ended up empty
+
+    if (sApp->generating && current_output_format() == SandstoneApplication::OutputFormat::no_output) {
+        if (level < 0) {
+            write_log(STDERR_FILENO, msg.data(), msg.size());
+            log_message_to_syslog(msg.c_str());
+        }
+        return;
+    }
 
     if (level <= sApp->shmem->cfg.verbosity && AbstractLogger::file_log_fd != AbstractLogger::real_stdout_fd) {
         progress_bar_flush();
@@ -1620,7 +1743,7 @@ static void print_content_single_line(int fd, std::string_view before,
 std::string AbstractLogger::get_skip_message(int thread_num)
 {
     std::string skip_message;
-    LogMessagesFile msgs(sApp->thread_data(thread_num)->log_fd);
+    LogMessagesFile msgs = maybe_mmap_log(sApp->thread_data(thread_num));
     for (const LogMessage &msg : msgs) {
         if (msg.type == LogTypes::SkipMessages) {
             skip_message.assign(msg);

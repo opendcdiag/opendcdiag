@@ -7,6 +7,7 @@
 #define __INCLUDE_GUARD_SANDSTONE_H_
 
 #include <stdint.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 #include <assert.h>
@@ -49,6 +50,24 @@ extern "C" {
 #define thread_local _Thread_local
 #define noexcept __attribute__((__nothrow__))
 #endif
+
+/* Private framework artifact helpers, not a test-authoring API. */
+#ifdef _WIN32
+typedef wchar_t SandstoneGenerationPathChar;
+wchar_t *sandstone_generation_decode_path(const char *path);
+bool sandstone_generation_valid_path(const wchar_t *path);
+bool sandstone_generation_same_name(const wchar_t *a, const wchar_t *b);
+int sandstone_generation_check_absent(const wchar_t *path);
+#else
+typedef char SandstoneGenerationPathChar;
+#endif
+int sandstone_generation_open(SandstoneGenerationPathChar *name_template,
+                              const SandstoneGenerationPathChar *destination);
+int sandstone_generation_publish(const SandstoneGenerationPathChar *staging,
+                                 const SandstoneGenerationPathChar *destination);
+int sandstone_generation_open_log(const SandstoneGenerationPathChar *path,
+                                  const SandstoneGenerationPathChar *destination, int flags, int mode);
+void sandstone_generation_remove(const SandstoneGenerationPathChar *path);
 
 #define SANDSTONE_STRINGIFY(name)       SANDSTONE_STRINGIFY2(name)
 #define SANDSTONE_STRINGIFY2(name)      #name

@@ -25,11 +25,15 @@
 namespace SandstoneLogging {
 void write_log(int fd, const void *data, size_t size);
 void printf_log(int fd, const char *fmt, ...) ATTRIBUTE_PRINTF(2, 3);
+void write_generation_log_vec(int fd, std::span<const iovec> vec);
 
 template <typename... Args> static inline void write_log_vec(int fd, const Args &...args)
 {
     iovec vec[] = { IoVecMaker{}(args)... };
-    IGNORE_RETVAL(writev(fd, vec, std::size(vec)));
+    if (sApp->generating)
+        write_generation_log_vec(fd, vec);
+    else
+        IGNORE_RETVAL(writev(fd, vec, std::size(vec)));
 }
 
 template <typename... Args> static inline void write_log_line(int fd, const Args &...args)

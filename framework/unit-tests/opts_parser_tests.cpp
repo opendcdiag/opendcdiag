@@ -102,6 +102,39 @@ std::unique_ptr<DeviceScheduler> make_rescheduler(std::string_view mode)
     return std::make_unique<DummyScheduler>();
 }
 
+TEST(ProgramOptionsParser, GenerationDefaultAndDisabledSchedulingControls)
+{
+    StreamBuffer sb;
+    ProgramOptions opts;
+    SandstoneApplicationConfig cfg{};
+    char *argv[] = { (char *)"unittests", (char *)"--generate-test-list-file=result.list",
+                     (char *)"--retest-on-failure=0", (char *)"--total-retest-on-failure=0",
+                     (char *)"--max-cores-per-slice=-1", (char *)"--timeout=10s" };
+    EXPECT_EQ(opts.parse(std::size(argv), argv, &cfg), EXIT_SUCCESS);
+    EXPECT_STREQ(opts.generate_test_list_file_path, "result.list");
+    EXPECT_EQ(opts.max_cores_per_slice, -1);
+    EXPECT_EQ(cfg.retest_count, 0);
+    sb.check_eq(EMPTY_STR);
+}
+
+TEST(ProgramOptionsParser, GenerationRejectsConflictsRegardlessOfQuick)
+{
+    for (const char *conflict : {"--max-test-loop-count=0", "--max-test-loop-count=-1",
+              "--max-test-loop-count=1", "--max-test-loop-count=5",
+              "--test-list-file=input.list", "--generate-test-list-file=other.list", "--test-time=1s",
+              "--total-time=1s", "--retest-on-failure=1", "--max-cores-per-slice=1",
+              "--max-test-count=1", "--service", "--strict-runtime", "--vary-frequency",
+              "--vary-uncore-frequency"}) {
+        SCOPED_TRACE(conflict);
+        StreamBuffer sb;
+        ProgramOptions opts;
+        SandstoneApplicationConfig cfg{};
+        char *argv[] = { (char *)"unittests", (char *)"--generate-test-list-file=result.list",
+                         const_cast<char *>(conflict), (char *)"--quick" };
+        EXPECT_NE(opts.parse(std::size(argv), argv, &cfg), EXIT_SUCCESS);
+    }
+}
+
 TEST(ProgramOptionsParser, last_option_takes_precedence__action)
 {
     {

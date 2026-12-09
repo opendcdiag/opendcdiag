@@ -21,6 +21,7 @@ struct SignalState
 void signals_init_global();
 void signals_init_child();
 #ifdef _WIN32
+inline bool signals_ignore_broken_pipe() { return true; }
 inline SignalState last_signal()
 {
     // On Windows, we don't (currently) catch any signals
@@ -29,6 +30,7 @@ inline SignalState last_signal()
 inline void enable_interrupt_catch() {}
 inline void disable_interrupt_catch() {}
 #else
+bool signals_ignore_broken_pipe();
 SignalState last_signal();
 void enable_interrupt_catch();
 void disable_interrupt_catch();
