@@ -329,6 +329,30 @@ selftest_fail_socket1_common() {
     selftest_fail_socket1_common --max-cores-per-slice=2
 }
 
+@test "retry analysis ignores stale slices from the preceding test" {
+    $is_debug || skip "Test only works with Debug builds to mock the topology"
+    (( MAX_PROC >= 4 )) || skip "Need at least 4 logical processors to run this test"
+
+    # The heuristic plan uses four one-thread slices. The isolate-socket plan
+    # uses one slice with three test threads, leaving the fourth record stale.
+    declare -A yamldump
+    SANDSTONE_MOCK_TOPOLOGY='p0c0 p0c1 p0c2 p0c3' sandstone_selftest -n4 \
+        --max-cores-per-slice=1 --thread-ratio=-1 -e selftest_fail -e selftest_fail_isolate_socket \
+        --retest-on-failure=1 --total-retest-on-failure=2
+    [[ $status -eq 1 ]]
+    test_yaml_numeric /cpu-info@len 'value == 4'
+    test_yaml_numeric /tests@len 'value == 4'
+    test_yaml_expr /tests/0/test = selftest_fail
+    test_yaml_expr /tests/1/state/retry = True
+    test_yaml_expr /tests/2/test = selftest_fail_isolate_socket
+    test_yaml_expr /tests/3/state/retry = True
+
+    # Only the first test failed on all four test threads. Check the analysis
+    # rather than the per-attempt CPU mask, which is independent of retry collection.
+    run sed -nE 's/^ *# (All threads failed equally\.|Topology analysis:).*/\1/p' "$outputfile"
+    [[ $output = $'All threads failed equally.\nTopology analysis:' ]]
+}
+
 selftest_freeze_socket1_common() {
     declare -A yamldump
     test_fail_socket1 sandstone_selftest -vvv --on-crash=kill --on-hang=kill -e selftest_freeze_socket1 --timeout=1s "$@"
@@ -390,6 +414,61 @@ crash_context_socket1_common() {
 }
 @test "crash context socket1 --max-cores-per-slice" {
     crash_context_socket1_common  --max-cores-per-slice=1
+}
+
+thread_ratio_fail_socket1() {
+    local testname=$1
+    shift
+    $is_debug || skip "Test only works with Debug builds to mock the topology"
+
+    # This plan schedules one test thread per package. Test thread 1 is assigned to p1c0.
+    test_run_fakesockets sandstone_selftest -n4 --max-cores-per-slice=1 \
+        --thread-ratio=-1 -e "$testname" "$@"
+    [[ $status -eq 1 ]]
+    test_yaml_numeric /cpu-info@len 'value == 4'
+    test_yaml_expr /tests/0/result = fail
+    test_yaml_numeric /tests/0/threads@len 'value == 1'
+    test_yaml_expr /tests/0/threads/0/thread = 1
+    test_yaml_expr /tests/0/threads/0/id/package = 1
+    test_yaml_expr /tests/0/threads/0/id/core = 0
+}
+
+@test "thread ratio CPU mask uses assigned CPUs" {
+    declare -A yamldump
+    thread_ratio_fail_socket1 selftest_fail_isolate_socket1
+    test_yaml_expr /tests/0/fail/cpu-mask = '._:X_'
+}
+
+thread_ratio_retry_analysis() {
+    local testname=$1 expected_analysis=$2
+    declare -A yamldump
+    thread_ratio_fail_socket1 "$testname" \
+        --retest-on-failure=1 --total-retest-on-failure=1
+    test_yaml_numeric /tests@len 'value == 2'
+    test_yaml_expr /tests/1/state/retry = True
+    test_yaml_expr /tests/1/result = fail
+    run sed -nE 's/^ *# - (Only thread of package .*|Failures localised to package .*)$/\1/p' "$outputfile"
+    [[ $output = "$expected_analysis" ]]
+}
+
+@test "thread ratio retry analysis uses assigned CPUs" {
+    thread_ratio_retry_analysis selftest_fail_isolate_socket1 'Only thread of package 1 core 0'
+}
+
+@test "thread ratio package-only retry analysis uses assigned CPUs" {
+    thread_ratio_retry_analysis selftest_fail_isolate_socket1_package_only 'Failures localised to package 1'
+}
+
+@test "thread ratio reports an assigned SMT thread without counting its sibling" {
+    $is_debug || skip "Test only works with Debug builds to mock the topology"
+    (( MAX_PROC >= 4 )) || skip "Need at least 4 logical processors to run this test"
+    declare -A yamldump
+    SANDSTONE_MOCK_TOPOLOGY='p1c8t0 p1c8t1 p3c12t0 p3c12t1' sandstone_selftest \
+        -n4 --max-cores-per-slice=1 --thread-ratio=-1 -e selftest_fail_isolate_socket1 \
+        --retest-on-failure=1 --total-retest-on-failure=1
+    [[ $status -eq 1 ]]
+    test_yaml_expr /tests/0/fail/cpu-mask = '1:.'
+    grep -Eq '^ *# - 1 of 1 assigned threads of package 1 core 8 failed at least once$' "$outputfile"
 }
 
 function selftest_cpuset() {

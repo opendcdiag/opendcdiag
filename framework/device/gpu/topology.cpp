@@ -229,7 +229,7 @@ void apply_deviceset_param(const char *param)
 /// Builds mask based on the topology type in a following fashion:
 ///     ..X..X      for 6 EndDevices
 ///     ..:X.:.X    for 3 RootDevices (2 EndDevices each)
-std::string build_failure_mask_for_topology(const struct test* test)
+std::string build_failure_mask_for_topology(int)
 {
     std::string mask;
     int totalfailcount = 0;
