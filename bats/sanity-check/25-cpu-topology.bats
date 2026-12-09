@@ -329,6 +329,30 @@ selftest_fail_socket1_common() {
     selftest_fail_socket1_common --max-cores-per-slice=2
 }
 
+@test "retry analysis ignores stale slices from the preceding test" {
+    $is_debug || skip "Test only works with Debug builds to mock the topology"
+    (( MAX_PROC >= 4 )) || skip "Need at least 4 logical processors to run this test"
+
+    # The heuristic plan uses four one-thread slices. The isolate-socket plan
+    # uses one slice with three test threads, leaving the fourth record stale.
+    declare -A yamldump
+    SANDSTONE_MOCK_TOPOLOGY='p0c0 p0c1 p0c2 p0c3' sandstone_selftest -n4 \
+        --max-cores-per-slice=1 --thread-ratio=-1 -e selftest_fail -e selftest_fail_isolate_socket \
+        --retest-on-failure=1 --total-retest-on-failure=2
+    [[ $status -eq 1 ]]
+    test_yaml_numeric /cpu-info@len 'value == 4'
+    test_yaml_numeric /tests@len 'value == 4'
+    test_yaml_expr /tests/0/test = selftest_fail
+    test_yaml_expr /tests/1/state/retry = True
+    test_yaml_expr /tests/2/test = selftest_fail_isolate_socket
+    test_yaml_expr /tests/3/state/retry = True
+
+    # Only the first test failed on all four test threads. Check the analysis
+    # rather than the per-attempt CPU mask, which is independent of retry collection.
+    run sed -nE 's/^ *# (All threads failed equally\.|Topology analysis:).*/\1/p' "$outputfile"
+    [[ $output = $'All threads failed equally.\nTopology analysis:' ]]
+}
+
 selftest_freeze_socket1_common() {
     declare -A yamldump
     test_fail_socket1 sandstone_selftest -vvv --on-crash=kill --on-hang=kill -e selftest_freeze_socket1 --timeout=1s "$@"

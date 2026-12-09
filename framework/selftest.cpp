@@ -2271,6 +2271,15 @@ DECLARE_SELFTEST(selftest_fail, "Fails by way of returning")
     .desired_duration = -1,
     .quality_level = TEST_QUALITY_PROD,
 END_DECLARE_TEST
+#if SANDSTONE_DEVICE_CPU
+DECLARE_SELFTEST(selftest_fail_isolate_socket, "Fails on every test thread in isolate-socket mode")
+    .groups = DECLARE_TEST_GROUPS(&group_negative),
+    .test_run = selftest_fail_run,
+    .desired_duration = -1,
+    .quality_level = TEST_QUALITY_PROD,
+    .flags = test_schedule_isolate_socket,
+END_DECLARE_TEST
+#endif
 DECLARE_SELFTEST(selftest_fail_with_cb, "Fails by way of returning (callback active)")
     .groups = DECLARE_TEST_GROUPS(&group_negative),
     .test_init = selftest_init_installcallback,
