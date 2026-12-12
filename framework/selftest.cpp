@@ -683,6 +683,23 @@ template <auto F> static int selftest_if_socket1_run(struct test *test, int thre
     return EXIT_SUCCESS;
 }
 
+#if SANDSTONE_DEVICE_CPU
+static int selftest_fail_isolate_socket0_run(struct test *, int thread)
+{
+    if (device_info[thread].package_id == 0 && thread == 0)
+        return EXIT_FAILURE;
+    return EXIT_SUCCESS;
+}
+
+static int selftest_fullsystem_frequency_cleanup(struct test *)
+{
+    // Replace the measured frequencies after all test threads have finished.
+    for (int i = 0; i < sApp->thread_count; ++i)
+        sApp->test_thread_data(i)->effective_freq_mhz = device_info[i].package_id == 0 ? 1000 : 3000;
+    return EXIT_SUCCESS;
+}
+#endif
+
 static int selftest_50pct_freeze_fail_run(struct test *test, int thread)
 {
     if (rand() & 1)
@@ -2192,6 +2209,30 @@ DECLARE_SELFTEST(selftest_fail_socket1, "Fails on any thread of socket 1")
     .desired_duration = -1,
     .quality_level = TEST_QUALITY_PROD,
 END_DECLARE_TEST
+#if SANDSTONE_DEVICE_CPU
+DECLARE_SELFTEST(selftest_fail_isolate_socket0, "Fails on the first test thread of socket 0 in isolate-socket mode")
+    .groups = nullptr, // passes if package 0 is absent
+    .test_run = selftest_fail_isolate_socket0_run,
+    .desired_duration = -1,
+    .quality_level = TEST_QUALITY_PROD,
+    .flags = test_schedule_isolate_socket | test_failure_package_only,
+END_DECLARE_TEST
+DECLARE_SELFTEST(selftest_fail_isolate_socket, "Fails on every test thread in isolate-socket mode")
+    .groups = DECLARE_TEST_GROUPS(&group_negative),
+    .test_run = selftest_fail_run,
+    .desired_duration = -1,
+    .quality_level = TEST_QUALITY_PROD,
+    .flags = test_schedule_isolate_socket,
+END_DECLARE_TEST
+DECLARE_SELFTEST(selftest_fullsystem_frequency, "Sets synthetic test thread frequencies in a full-system slice")
+    .groups = DECLARE_TEST_GROUPS(&group_positive),
+    .test_run = selftest_pass_run,
+    .test_cleanup = selftest_fullsystem_frequency_cleanup,
+    .desired_duration = -1,
+    .quality_level = TEST_QUALITY_PROD,
+    .flags = test_schedule_fullsystem,
+END_DECLARE_TEST
+#endif
 DECLARE_SELFTEST(selftest_freeze_socket1, "Freezes on any thread of socket 1")
     .groups = nullptr, // positive on single-socket systems, negative on multi-socket
     .test_run = selftest_if_socket1_run<selftest_noreturn_run>,
