@@ -1128,7 +1128,9 @@ void log_platform_message(const char *fmt, ...)
 
     // Insert prefix and log to main thread
     msg.insert(3, "Platform issue: ");
-    log_message_preformatted(-1, msg);
+    log_message_preformatted(-1, status_level(msg[0]), msg);
+    if (msg[0] == 'E')
+        logging_run_callback();
 }
 
 #undef log_message_skip
