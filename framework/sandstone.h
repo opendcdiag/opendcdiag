@@ -336,11 +336,12 @@ typedef enum test_flag {
 
     /// Indicates the test's init function should be run in the parent, to log
     /// the state. Do not cause a "memory" effect between tests, and do not use
-    /// the random generator.
+    /// the random generator. The init function must skip or fail the test.
     test_init_in_parent             = 0x10000,
 
-    /// Indicates that test will be run entirely in parent, regardless of mode selected
-    /// from the command line.
+    /// Indicates that the test runs entirely in the parent process, regardless
+    /// of the selected fork mode. If only test_init is provided (no test_run or
+    /// test_cleanup), no test threads are started.
     test_in_parent                  = 0x20000,
 } test_flags;
 
@@ -374,7 +375,7 @@ struct test {
 
     /* methods */
     initfunc test_preinit;        ///! called from the parent (once per application run)
-    initfunc test_init;           ///! called from the child's main thread (unless set otherwise with test_init_in_parent flag)
+    initfunc test_init;           ///! called before test threads start (in the parent process with test_in_parent or test_init_in_parent)
     runfunc test_run;             ///! called from the child, per device
     cleanupfunc test_cleanup;     ///! called from the child's main thread
     cleanupfunc test_postcleanup; ///! called from the child's main thread (once per application run)

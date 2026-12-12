@@ -91,7 +91,8 @@ jobs:
         shell: bash
         run: |
           ulimit -St 120
-          SANDSTONE="builddir/opendcdiag -fexec" bats -t bats/sanity-check-fexec
+          SANDSTONE_BIN=builddir/opendcdiag SANDSTONE="builddir/opendcdiag -fexec" \
+            bats -t bats/sanity-check-fexec bats/sanity-check/{26-smi-count,27-mce-check}.bats
       - name: run tests quickly
         shell: bash
         run: |

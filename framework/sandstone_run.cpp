@@ -1153,13 +1153,19 @@ static TestResult run_one_test_inner(struct test *test, bool init_in_aux_thread 
         test->per_thread = sApp->user_thread_data.data();
         std::fill_n(test->per_thread, sApp->thread_count, test_data_per_thread{});
         init_per_thread_data();
+        // Clear the range used by logging only after resetting the test thread data.
+        const bool init_only = (test->flags & test_in_parent) && test->test_init &&
+                !test->test_run && !test->test_cleanup;
+        if (init_only)
+            sApp->main_thread_data()->thread_range = { 0, 0 };
 
         TestResult state = prepare_test_common(test);
         auto finish_test = scopeExit([&] { finish_test_common(test); }); // we can return early
         if (state != TestResult::Passed) {
             return state;
         }
-        sApp->prepare_test_tests(test);
+        if (!init_only)
+            sApp->prepare_test_tests(test);
 
         if (test->test_init) {
             ScopedValueRollback resetCurrentPhase(sApp->test_phase, TestPhase::Init, TestPhase::Framework);
@@ -1206,6 +1212,9 @@ static TestResult run_one_test_inner(struct test *test, bool init_in_aux_thread 
                 log_skip(RuntimeSkipCategory, "Unexpected OS error: %s", strerror(-ret));
             return TestResult::Skipped;
         }
+
+        if (init_only)
+            return state;
 
         sApp->at_run_threads_start(test);
         sApp->test_phase = TestPhase::Run;
