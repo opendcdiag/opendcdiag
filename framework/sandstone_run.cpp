@@ -215,21 +215,23 @@ bool _memcmp_or_fail_check_fmt(const char *fmt, ...)
 {
     std::string msg = va_start_and_stdprintf(fmt);
     if (msg.contains('\n'))
-        log_yaml(SANDSTONE_LOG_DEBUG, ("memcmp_or_fail: " + msg).c_str());
+        log_yaml(SANDSTONE_LOG_DEBUG, ("memcmp_or_fail: " + std::move(msg)).c_str());
     return true;
 }
 
 bool SandstoneMemcmpOrFail::test_formatter(std::function<std::string ()> cb, size_t)
 {
-    log_yaml(SANDSTONE_LOG_DEBUG, ("memcmp_or_fail: " + cb()).c_str());
+    std::string msg = cb();
+    if (msg.contains('\n'))
+        log_yaml(SANDSTONE_LOG_DEBUG, ("memcmp_or_fail: " + std::move(msg)).c_str());
     return true;
 }
 
 bool SandstoneMemcmpOrFail::test_formatter(std::function<std::string (ptrdiff_t)> cb, size_t max)
 {
     auto doit = [&](ptrdiff_t idx) {
-        auto payload = cb(idx);
-        if (!payload.empty()) {
+        std::string payload = cb(idx);
+        if (payload.contains('\n')) {
             std::string yaml = stdprintf("memcmp_or_fail %td: ", idx) + payload;
             log_yaml(SANDSTONE_LOG_DEBUG, yaml.c_str());
         }
@@ -243,8 +245,10 @@ bool _memcmp_fail_check_cb(char *(*cb)(void *token, ptrdiff_t), void *token, siz
 {
     auto doit = [&](ptrdiff_t idx) {
         char *r = cb(token, idx);
-        std::string yaml = stdprintf("memcmp_or_fail_cb %td: ", idx) + r;
-        log_yaml(SANDSTONE_LOG_DEBUG, yaml.c_str());
+        if (strchr(r, '\n')) {
+            std::string yaml = stdprintf("memcmp_or_fail_cb %td: ", idx) + r;
+            log_yaml(SANDSTONE_LOG_DEBUG, yaml.c_str());
+        }
         free(r);
     };
     doit(-1);
