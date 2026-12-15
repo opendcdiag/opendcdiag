@@ -73,7 +73,7 @@ void AbstractLogger::print_thread_header_for_device(int fd, PerThreadData::Test 
 
 }
 
-void AbstractLogger::print_fixed_for_device()
+void AbstractLogger::print_fixed_for_device(int)
 {
 
 }
