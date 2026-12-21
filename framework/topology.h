@@ -216,6 +216,10 @@ LogicalProcessorSet ambient_logical_processor_set();
 bool pin_to_logical_processor(LogicalProcessor, const char *thread_name = nullptr);
 bool pin_thread_to_logical_processor(LogicalProcessor n, tid_t thread_id, const char *thread_name = nullptr);
 bool pin_to_logical_processors(DeviceRange, const char *thread_name);
+#ifdef __linux__
+// Pins the calling thread without logging. Returns 0 or an errno value.
+int try_pin_to_logical_processor(LogicalProcessor n);
+#endif
 
 void apply_deviceset_param(const char *param);
 

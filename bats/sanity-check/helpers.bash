@@ -77,11 +77,15 @@ test_yaml_regexp() {
     return 1
 }
 
-check_gdb_usable() {
+skip_unless_executing_directly() {
     if [[ "$SANDSTONE" != "$SANDSTONE_BIN" ]] &&
        [[ "$SANDSTONE" != "$SANDSTONE_BIN "* ]]; then
         skip "Not executing directly (executing '$SANDSTONE')"
     fi
+}
+
+check_gdb_usable() {
+    skip_unless_executing_directly
 
     # Check that we have gdb
     if ! gdb -batch -ex 'python 1' 2>/dev/null; then

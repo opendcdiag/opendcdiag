@@ -8,16 +8,21 @@
 #include "thermal_monitor.hpp"
 #ifdef __linux__
 #   include "sysutils.hpp"
+#   include <sysexits.h>
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cinttypes>
+#include <cstdlib>
+#include <cstring>
 #include <map>
 #include <mutex>
 #include <optional>
 #include <random>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -38,6 +43,12 @@
 #pragma GCC diagnostic ignored "-Waddress-of-packed-member"
 
 namespace {
+#if defined(__linux__) && defined(__x86_64__)
+extern "C" {
+static void *run_topology_probe(void *ptr);
+}
+#endif
+
 struct TopologyDetector
 {
     TopologyDetector();
@@ -49,6 +60,10 @@ private:
     bool detect_via_cpuid(Topology::Thread *info);
     bool detect_via_os(Topology::Thread *info);
     bool detect_numa();
+#if defined(__linux__) && defined(__x86_64__)
+    friend void *run_topology_probe(void *ptr);
+    void detect_cpuid_parallel(std::span<Topology::Thread> cpus);
+#endif
 
     int last_package_id = -1;
 
@@ -1511,6 +1526,77 @@ void apply_deviceset_param(const char *param)
     update_topology(new_cpu_info);
 }
 
+#if defined(__linux__) && defined(__x86_64__)
+namespace {
+struct ProbeRange
+{
+    TopologyDetector *self;
+    std::span<Topology::Thread> cpus;
+    int pin_error = 0;
+    int pin_error_cpu = -1;
+};
+
+static void *run_topology_probe(void *ptr)
+{
+    auto &range = *static_cast<ProbeRange *>(ptr);
+    for (Topology::Thread &cpu : range.cpus) {
+        if (int error = try_pin_to_logical_processor(LogicalProcessor(cpu.cpu_number))) {
+            range.pin_error = error;
+            range.pin_error_cpu = cpu.cpu_number;
+            break;
+        }
+        // CPUID uses the shared setup values read-only and writes only this record.
+        range.self->detect_via_cpuid(&cpu);
+    }
+    return nullptr;
+}
+} // unnamed namespace
+
+void TopologyDetector::detect_cpuid_parallel(std::span<Topology::Thread> cpus)
+{
+    static constexpr size_t MAX_TOPOLOGY_PROBE_THREADS = 8;
+    const size_t count = cpus.size();
+    const size_t thread_count = std::min((count + 1) / 2, MAX_TOPOLOGY_PROBE_THREADS);
+    std::array<ProbeRange, MAX_TOPOLOGY_PROBE_THREADS> ranges;
+    std::array<pthread_t, MAX_TOPOLOGY_PROBE_THREADS> threads;
+    size_t launched = 0;
+    int launch_error = 0;
+    size_t offset = 0;
+    for (; launched < thread_count; ++launched) {
+        // Assign each probe a contiguous batch; batch sizes differ by at most one CPU.
+        size_t size = count / thread_count + (launched < count % thread_count);
+        ranges[launched] = { this, cpus.subspan(offset, size) };
+        launch_error = pthread_create(&threads[launched], nullptr, run_topology_probe, &ranges[launched]);
+        if (launch_error)
+            break;
+        offset += size;
+    }
+
+    for (size_t i = 0; i < launched; ++i) {
+        if (int error = pthread_join(threads[i], nullptr)) {
+            fprintf(stderr, "%s: error: cannot join a topology probe thread: %s\n",
+                    program_invocation_name, strerror(error));
+            // An unjoined thread might still access the ranges, detector, or records.
+            abort();
+        }
+    }
+
+    if (launch_error) {
+        fprintf(stderr, "%s: error: topology probe could not start thread %zu of %zu: %s\n",
+                program_invocation_name, launched + 1, thread_count, strerror(launch_error));
+        std::exit(EX_OSERR);
+    }
+
+    auto end = ranges.begin() + launched;
+    auto failure = std::find_if(ranges.begin(), end, [](const auto &range) { return range.pin_error; });
+    if (failure != end) {
+        fprintf(stderr, "%s: error: topology probe could not pin to CPU %d: %s\n",
+                program_invocation_name, failure->pin_error_cpu, strerror(failure->pin_error));
+        std::exit(EX_OSERR);
+    }
+}
+#endif
+
 void TopologyDetector::detect(const LogicalProcessorSet &enabled_cpus)
 {
     assert(sApp->device_count);
@@ -1555,27 +1641,34 @@ void TopologyDetector::detect(const LogicalProcessorSet &enabled_cpus)
             return;
     }
 
-    auto detect = [](void *ptr) -> void * {
-        auto self = static_cast<TopologyDetector *>(ptr);
-        int count = sApp->device_count;
-        [[assume(count > 0)]];
-        for (Topology::Thread &cpu : std::span(device_info, count)) {
-            pin_to_logical_processor(LogicalProcessor(cpu.cpu_number));
-            self->detect_via_cpuid(&cpu);
-            self->detect_via_os(&cpu);
-            self->last_package_id = cpu.package_id;
-        }
-        return nullptr;
-    };
-
+    bool needs_os_detection = true;
     if (setup_cpuid_detection()) {
+#if defined(__linux__) && defined(__x86_64__)
+        detect_cpuid_parallel(std::span(device_info, count));
+#else
+        auto detect = [](void *ptr) -> void * {
+            auto self = static_cast<TopologyDetector *>(ptr);
+            int count = sApp->device_count;
+            [[assume(count > 0)]];
+            for (Topology::Thread &cpu : std::span(device_info, count)) {
+                pin_to_logical_processor(LogicalProcessor(cpu.cpu_number));
+                self->detect_via_cpuid(&cpu);
+                self->detect_via_os(&cpu);
+                self->last_package_id = cpu.package_id;
+            }
+            return nullptr;
+        };
+
         // Do a per-CPU detection, which requires us to pin an auxiliary
         // thread to each CPU.
         pthread_t detection_thread;
         pthread_create(&detection_thread, nullptr, detect, this);
         pthread_join(detection_thread, nullptr);
-    } else {
-        // Use OS-level detection only (no pinning, no threads).
+        needs_os_detection = false;
+#endif
+    }
+    if (needs_os_detection) {
+        // Run OS-level detection serially without pinning.
         for (Topology::Thread &cpu : std::span(device_info, count)) {
             detect_via_os(&cpu);
             last_package_id = cpu.package_id;
