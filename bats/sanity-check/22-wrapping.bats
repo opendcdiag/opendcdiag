@@ -9,16 +9,6 @@ function setup_file() {
     setup_sandstone
 }
 
-# The wrapper mechanism re-execs the child as program_invocation_name, which
-# does not include any qemu/wine launcher prefix. Only run wrappers that must
-# actually launch the tool when we are executing the binary directly.
-function wrapper_skip_unless_direct() {
-    if [[ "$SANDSTONE" != "$SANDSTONE_BIN" ]] &&
-       [[ "$SANDSTONE" != "$SANDSTONE_BIN "* ]]; then
-        skip "Not executing directly (executing '$SANDSTONE')"
-    fi
-}
-
 @test "--wrapper-executable requires an argument" {
     run $SANDSTONE --wrapper-executable
     [[ $status -eq 64 ]]
@@ -47,7 +37,8 @@ function wrapper_skip_unless_direct() {
 
 @test "--wrapper-script no-op wrapper runs the test" {
     declare -A yamldump
-    wrapper_skip_unless_direct
+    # The wrapper re-execs via program_invocation_name, which omits launcher prefixes.
+    skip_unless_executing_directly
 
     # A wrapper that just re-execs the tool must not change the result.
     sandstone_selftest -e selftest_pass --wrapper-script 'exec "$0" "$@"'
@@ -58,7 +49,7 @@ function wrapper_skip_unless_direct() {
 
 @test "--wrapper-executable no-op wrapper runs the test" {
     declare -A yamldump
-    wrapper_skip_unless_direct
+    skip_unless_executing_directly
 
     # env(1) execs its remaining arguments, i.e. the tool itself.
     sandstone_selftest -e selftest_pass --wrapper-executable env
@@ -68,7 +59,7 @@ function wrapper_skip_unless_direct() {
 }
 
 @test "executable wrapper forces exec fork-mode" {
-    wrapper_skip_unless_direct
+    skip_unless_executing_directly
 
     # A wrapper is incompatible with any non-exec fork mode; the tool warns and
     # switches to -fexec instead of failing.
@@ -79,7 +70,7 @@ function wrapper_skip_unless_direct() {
 
 @test "--wrapper-executable accumulates multiple arguments" {
     declare -A yamldump
-    wrapper_skip_unless_direct
+    skip_unless_executing_directly
 
     # Each --wrapper-executable appends one argument to the wrapper command
     # line: `env FOO=bar <tool> ...`.
@@ -92,7 +83,7 @@ function wrapper_skip_unless_direct() {
 
 @test "--wrapper-script is actually invoked" {
     declare -A yamldump
-    wrapper_skip_unless_direct
+    skip_unless_executing_directly
 
     local marker=$BATS_TEST_TMPDIR/wrapper-script-marker
     rm -f "$marker"
@@ -117,7 +108,7 @@ function wrapper_skip_unless_direct() {
 
 @test "--wrapper-executable is actually invoked" {
     declare -A yamldump
-    wrapper_skip_unless_direct
+    skip_unless_executing_directly
     if $is_windows; then
         skip "Shell scripts are not directly executable on Windows"
     fi
@@ -143,7 +134,7 @@ EOF
 
 @test "wrapper stderr is captured in stderr messages" {
     declare -A yamldump
-    wrapper_skip_unless_direct
+    skip_unless_executing_directly
     if $is_asan; then
         skip "stderr not captured when compiled with ASan"
     fi
@@ -159,7 +150,7 @@ EOF
 
 @test "failing executable wrapper is reported" {
     declare -A yamldump
-    wrapper_skip_unless_direct
+    skip_unless_executing_directly
     local false_path=`type -P false`
     if $is_windows && type -p cygpath > /dev/null; then
         # get actual Windows file path
@@ -173,7 +164,7 @@ EOF
 
 @test "failing script wrapper is reported" {
     declare -A yamldump
-    wrapper_skip_unless_direct
+    skip_unless_executing_directly
 
     # A wrapper that cannot be exec'd must make the run invalid, not pass.
     sandstone_selftest -e selftest_pass --wrapper-script "false" || :

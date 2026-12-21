@@ -47,11 +47,10 @@ bool pin_to_logical_processor(LogicalProcessor n, const char *thread_name)
     return pin_thread_to_logical_processor(n, 0, thread_name);
 }
 
-bool pin_thread_to_logical_processor(LogicalProcessor n, tid_t thread_id, const char *thread_name)
+static int set_thread_affinity(LogicalProcessor n, tid_t thread_id)
 {
-    set_thread_name(thread_id, thread_name);
     if (n == LogicalProcessor(-1))
-        return true;            // don't change affinity
+        return 0;               // don't change affinity
 
     using Word = LogicalProcessorSetOps::Word;
     constexpr size_t ProcessorsPerWord = LogicalProcessorSetOps::ProcessorsPerWord;
@@ -61,7 +60,23 @@ bool pin_thread_to_logical_processor(LogicalProcessor n, tid_t thread_id, const 
     memset(cpu_set, 0, sizeof(cpu_set));
     LogicalProcessorSetOps::setInArray({ cpu_set, size }, n);
 
-    if (sched_setaffinity(thread_id, sizeof(cpu_set), reinterpret_cast<cpu_set_t *>(cpu_set))) {
+    if (sched_setaffinity(thread_id, sizeof(cpu_set), reinterpret_cast<cpu_set_t *>(cpu_set)))
+        return errno;
+    return 0;
+}
+
+#ifdef __linux__
+int try_pin_to_logical_processor(LogicalProcessor n)
+{
+    return set_thread_affinity(n, 0);
+}
+#endif
+
+bool pin_thread_to_logical_processor(LogicalProcessor n, tid_t thread_id, const char *thread_name)
+{
+    set_thread_name(thread_id, thread_name);
+    if (int error = set_thread_affinity(n, thread_id)) {
+        errno = error;
         perror("sched_setaffinity");
         return false;
     }
