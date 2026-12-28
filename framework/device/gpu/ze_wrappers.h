@@ -23,7 +23,7 @@ extern bool logging_in_test;
         assert(logging_in_test); \
         auto result = (__VA_ARGS__); \
         if (result != ZE_RESULT_SUCCESS) { \
-            log_warning("L0 API call failed with status %s", to_string(result)); \
+            log_warning("L0 API call %s failed with status %s", #__VA_ARGS__, to_string(result)); \
         } \
     } while (0)
 
@@ -34,7 +34,7 @@ extern bool logging_in_test;
         assert(logging_in_test); \
         auto result = (__VA_ARGS__); \
         if (result != ZE_RESULT_SUCCESS) { \
-            log_skip(RuntimeSkipCategory, "L0 API call failed with status %s", to_string(result)); \
+            log_skip(RuntimeSkipCategory, "L0 API call %s failed with status %s", #__VA_ARGS__, to_string(result)); \
         } \
     } while (0)
 
