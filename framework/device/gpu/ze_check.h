@@ -17,7 +17,7 @@
     do { \
         auto result = (__VA_ARGS__); \
         if (result != ZE_RESULT_SUCCESS) { \
-            return log_skip_or_print(RuntimeSkipCategory, "L0 API call failed with status %s", to_string(result)); \
+            return log_skip_or_print(RuntimeSkipCategory, "L0 API call %s failed with status %s", #__VA_ARGS__, to_string(result)); \
         } \
     } while (0)
 
