@@ -1683,6 +1683,9 @@ static TestResult run_one_test_once(const struct test *test)
             result.endtime = now;
     }
     TestResult testResult = logging_print_results(children.results, test);
+    if (!sApp->failed_test && testResult != TestResult::Passed &&
+            testResult != TestResult::Skipped && testResult != TestResult::Interrupted)
+        sApp->failed_test = test;
     switch (testResult) {
     case TestResult::Passed:
     case TestResult::Skipped:
