@@ -564,8 +564,19 @@ int logging_close_global(int exitcode)
 {
     progress_bar_flush();
     if (!SandstoneConfig::NoLogging) {
-        if (exitcode != EXIT_SUCCESS)
+        if (exitcode != EXIT_SUCCESS) {
+            if (delete_log_on_success && sApp->failed_test) {
+                std::string renamed_path = sApp->file_log_path;
+                size_t timestamp_separator = renamed_path.rfind('-');
+                if (timestamp_separator != std::string::npos) {
+                    renamed_path.insert(timestamp_separator + 1,
+                                         std::string(sApp->failed_test->id) + "-");
+                    if (rename(sApp->file_log_path.c_str(), renamed_path.c_str()) == 0)
+                        sApp->file_log_path = std::move(renamed_path);
+                }
+            }
             logging_print_log_file_name();
+        }
 
         const char *exitline = [&] {
             switch (exitcode) {

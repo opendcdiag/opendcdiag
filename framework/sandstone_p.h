@@ -332,6 +332,7 @@ struct SandstoneApplication : SandstoneApplicationConfig, public test_the_test_d
     // Framework covers time outside test_init/test_run/test_cleanup, including verification
     // and failure-callback destruction. The current test remains set throughout the attempt.
     const struct test *current_test = nullptr;
+    const struct test *failed_test = nullptr;
     TestPhase test_phase = TestPhase::Framework;
 
     HardwareInfo hwinfo;
